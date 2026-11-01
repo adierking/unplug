@@ -1,5 +1,6 @@
 use crate::lexer::Token;
 use crate::span::{Span, Spanned};
+use derive_more::From;
 use smol_str::SmolStr;
 use std::fmt::{self, Debug, Display, Formatter};
 
@@ -121,19 +122,25 @@ impl Spanned for Ident {
 /// All types use `i32`/`u32` so that we don't have to worry about sizes for the most part. The
 /// actual conversion to the underlying types is done at codegen time so that we can handle auto
 /// values the same as other types.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, From)]
 pub enum IntValue {
     /// An 8-bit signed integer
+    #[from(i8)]
     I8(i32),
     /// An 8-bit unsigned integer
+    #[from(u8)]
     U8(u32),
     /// A 16-bit signed integer
+    #[from(i16)]
     I16(i32),
     /// A 16-bit unsigned integer
+    #[from(u16)]
     U16(u32),
     /// A 32-bit signed integer
+    #[from]
     I32(i32),
     /// A 32-bit unsigned integer
+    #[from]
     U32(u32),
     /// Select the best storage class based on context (signed)
     IAuto(i32),
@@ -158,22 +165,6 @@ impl Display for IntValue {
         }
     }
 }
-
-macro_rules! impl_int_from {
-    ($from:ty, $variant:ident) => {
-        impl From<$from> for IntValue {
-            fn from(x: $from) -> Self {
-                Self::$variant(x.into())
-            }
-        }
-    };
-}
-impl_int_from!(i8, I8);
-impl_int_from!(u8, U8);
-impl_int_from!(i16, I16);
-impl_int_from!(u16, U16);
-impl_int_from!(i32, I32);
-impl_int_from!(u32, U32);
 
 /// An integer literal expression.
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
@@ -355,7 +346,7 @@ impl Spanned for FunctionCall {
 }
 
 /// Expressions that may appear inside operands.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, From)]
 pub enum Expr {
     /// An integer literal.
     IntLiteral(IntLiteral),
@@ -388,23 +379,6 @@ impl Spanned for Expr {
         }
     }
 }
-
-macro_rules! impl_expr_from {
-    ($from:ty, $variant:ident) => {
-        impl From<$from> for Expr {
-            fn from(x: $from) -> Self {
-                Self::$variant(x.into())
-            }
-        }
-    };
-}
-impl_expr_from!(IntLiteral, IntLiteral);
-impl_expr_from!(StrLiteral, StrLiteral);
-impl_expr_from!(Ident, Variable);
-impl_expr_from!(LabelRef, LabelRef);
-impl_expr_from!(ElseLabel, ElseLabel);
-impl_expr_from!(OffsetRef, OffsetRef);
-impl_expr_from!(FunctionCall, FunctionCall);
 
 /// A command or directive invocation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

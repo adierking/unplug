@@ -15,6 +15,7 @@ bumpalo.workspace = true
 byte-slice-cast.workspace = true
 byteorder.workspace = true
 claxon.workspace = true
+derive_more.workspace = true
 encoding_rs.workspace = true
 float-cmp.workspace = true
 lewton.workspace = true

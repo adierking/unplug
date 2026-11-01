@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 bitflags.workspace = true
+derive_more.workspace = true
 logos.workspace = true
 num_enum.workspace = true
 num-traits.workspace = true

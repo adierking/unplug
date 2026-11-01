@@ -3,6 +3,7 @@ use super::expr::{ObjBone, ObjPair};
 use super::pointer::Pointer;
 use super::serialize::{self, EventSerializer, SerializeEvent};
 use crate::common::VecText;
+use derive_more::From;
 
 /// A block of data in a script.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -103,7 +104,7 @@ impl CodeBlock {
 }
 
 /// A block of data in an event.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, From)]
 pub enum DataBlock {
     /// The block is an array of signed 8-bit integers.
     I8Array(Vec<i8>),
@@ -130,28 +131,6 @@ pub enum DataBlock {
     /// These blocks are not used by the game and currently cannot be read back in correctly.
     Variable(Vec<DataBlock>),
 }
-
-macro_rules! impl_data_block_from {
-    ($type:ty, $name:ident) => {
-        impl From<$type> for DataBlock {
-            fn from(val: $type) -> Self {
-                Self::$name(val)
-            }
-        }
-    };
-}
-
-impl_data_block_from!(Vec<i8>, I8Array);
-impl_data_block_from!(Vec<u8>, U8Array);
-impl_data_block_from!(Vec<i16>, I16Array);
-impl_data_block_from!(Vec<u16>, U16Array);
-impl_data_block_from!(Vec<i32>, I32Array);
-impl_data_block_from!(Vec<u32>, U32Array);
-impl_data_block_from!(Vec<Pointer>, PtrArray);
-impl_data_block_from!(ObjBone, ObjBone);
-impl_data_block_from!(ObjPair, ObjPair);
-impl_data_block_from!(VecText, String);
-impl_data_block_from!(Vec<DataBlock>, Variable);
 
 impl SerializeEvent for DataBlock {
     type Error = serialize::Error;

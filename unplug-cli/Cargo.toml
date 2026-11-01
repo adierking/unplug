@@ -23,6 +23,7 @@ codespan-reporting.workspace = true
 console.workspace = true
 cpal.workspace = true
 crossterm.workspace = true
+derive_more.workspace = true
 dirs.workspace = true
 humansize.workspace = true
 indicatif.workspace = true

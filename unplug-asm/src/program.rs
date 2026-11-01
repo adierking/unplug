@@ -4,6 +4,7 @@ use crate::opcodes::{AsmMsgOp, DirOp, NamedOpcode};
 use crate::span::{Span, Spanned};
 use crate::{Error, Result};
 use bitflags::bitflags;
+use derive_more::From;
 use num_traits::NumCast;
 use private::Sealed;
 use smallvec::SmallVec;
@@ -84,33 +85,44 @@ impl<T: Display> Display for Located<T> {
 }
 
 /// Data which can be operated on.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, From)]
 pub enum Operand {
     /// An 8-bit signed integer.
+    #[from]
     I8(i8),
     /// An 8-bit unsigned integer.
+    #[from]
     U8(u8),
     /// A 16-bit signed integer.
+    #[from]
     I16(i16),
     /// A 16-bit unsigned integer.
+    #[from]
     U16(u16),
     /// A 32-bit signed integer.
+    #[from]
     I32(i32),
     /// A 32-bit unsigned integer.
+    #[from]
     U32(u32),
     /// A printable text string.
+    #[from]
     Text(VecText),
     /// A label reference.
+    #[from]
     Label(LabelId),
     /// A label reference indicating it is an "else" condition.
     ElseLabel(LabelId),
     /// A raw file offset reference.
     Offset(u32),
     /// An atom expression.
+    #[from]
     Atom(Atom),
     /// An expression.
+    #[from(Operation<ExprOp>, Box<Operation<ExprOp>>)]
     Expr(Box<Operation<ExprOp>>),
     /// A message command.
+    #[from(Operation<AsmMsgOp>, Box<Operation<AsmMsgOp>>)]
     MsgCommand(Box<Operation<AsmMsgOp>>),
     /// An intermediate error result used for partial compilation.
     Error,
@@ -141,27 +153,6 @@ impl Operand {
         }
     }
 }
-
-// `From` implementations for `Operand`
-macro_rules! impl_operand_from {
-    ($type:ty, $variant:ident) => {
-        impl From<$type> for Operand {
-            fn from(x: $type) -> Self {
-                Self::$variant(x.into())
-            }
-        }
-    };
-}
-impl_operand_from!(i8, I8);
-impl_operand_from!(u8, U8);
-impl_operand_from!(i16, I16);
-impl_operand_from!(u16, U16);
-impl_operand_from!(i32, I32);
-impl_operand_from!(u32, U32);
-impl_operand_from!(VecText, Text);
-impl_operand_from!(Atom, Atom);
-impl_operand_from!(Operation<ExprOp>, Expr);
-impl_operand_from!(Operation<AsmMsgOp>, MsgCommand);
 
 /// Trait for a primitive type which an operand can be cast to.
 pub trait CastOperand: NumCast + Sealed {
