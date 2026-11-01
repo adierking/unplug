@@ -2,7 +2,7 @@ use super::{Error, Result, Script, ScriptLayout};
 use crate::common::WriteSeek;
 use crate::event::bin::BinSerializer;
 use crate::event::block::{Block, DataBlock};
-use crate::event::block_id::BlockId;
+use crate::event::block_id::{BlockId, BlockIdSet};
 use crate::event::pointer::{Pointer, WritePointer};
 use crate::event::serialize::SerializeEvent;
 use byteorder::{LE, WriteBytesExt};
@@ -160,23 +160,19 @@ pub struct ScriptWriter<'a> {
     script: &'a Script,
     /// Pending blobs to be written out.
     blobs: Vec<Blob>,
-    /// A bitset of block IDs which have been serialized.
-    visited: Box<[u32]>,
+    /// The set of block IDs which have been serialized.
+    visited: BlockIdSet,
 }
 
 impl<'a> ScriptWriter<'a> {
     /// Constructs a new `ScriptWriter` which can write blocks from `script` to `writer`.
     pub fn new(script: &'a Script) -> Self {
-        Self {
-            script,
-            blobs: vec![],
-            visited: vec![0; script.len().div_ceil(32)].into_boxed_slice(),
-        }
+        Self { script, blobs: vec![], visited: BlockIdSet::new(script.len()) }
     }
 
     /// Adds a block and all of its related data to the script.
     pub fn add_block(&mut self, block_id: BlockId) -> Result<()> {
-        if self.visited(block_id) {
+        if self.visited.contains(block_id) {
             return Ok(());
         }
         match self.script.block(block_id) {
@@ -203,7 +199,7 @@ impl<'a> ScriptWriter<'a> {
     }
 
     fn add_data(&mut self, block_id: BlockId, data: &DataBlock) -> Result<()> {
-        self.mark_visited(block_id);
+        self.visited.insert(block_id);
         let mut blob = Blob::new(block_id, 1);
         blob.begin(block_id);
         self.write_data(&mut blob, data)?;
@@ -213,11 +209,11 @@ impl<'a> ScriptWriter<'a> {
 
     /// Writes a code block into a blob.
     fn write_code(&mut self, blob: &mut Blob, block_id: BlockId) -> Result<()> {
-        if self.visited(block_id) {
+        if self.visited.contains(block_id) {
             return Ok(());
         }
 
-        self.mark_visited(block_id);
+        self.visited.insert(block_id);
         blob.begin(block_id);
         let code = self.script.block(block_id).code().expect("Expected a code block");
         let mut ser = BinSerializer::new(&mut blob.writer);
@@ -229,7 +225,7 @@ impl<'a> ScriptWriter<'a> {
         if (code.commands.is_empty() || !code.commands.last().unwrap().is_goto())
             && let Some(Pointer::Block(next)) = code.next_block
         {
-            assert!(!self.visited(next));
+            assert!(!self.visited.contains(next));
             self.write_code(blob, next)?;
         }
         Ok(())
@@ -309,15 +305,5 @@ impl<'a> ScriptWriter<'a> {
             base_offset += u32::try_from(data.len()).unwrap();
         }
         Ok(offsets)
-    }
-
-    fn visited(&self, block: BlockId) -> bool {
-        let (index, mask) = (block.index() / 32, 1 << (block.index() & 31));
-        self.visited[index] & mask != 0
-    }
-
-    fn mark_visited(&mut self, block: BlockId) {
-        let (index, mask) = (block.index() / 32, 1 << (block.index() & 31));
-        self.visited[index] |= mask;
     }
 }

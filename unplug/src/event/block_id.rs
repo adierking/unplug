@@ -50,6 +50,61 @@ impl From<BlockId> for usize {
     }
 }
 
+/// A simple bitset of block IDs. Only supports basic operations and no iteration.
+pub struct BlockIdSet {
+    len: usize,
+    bits: Box<[usize]>,
+}
+
+impl BlockIdSet {
+    /// Constructs an empty `BlockIdSet` with room for up to `len` block IDs.
+    #[must_use]
+    pub fn new(len: usize) -> Self {
+        Self { len, bits: vec![0; len.div_ceil(usize::BITS as usize)].into_boxed_slice() }
+    }
+
+    /// Removes all block IDs from the set.
+    pub fn clear(&mut self) {
+        self.bits = vec![0; self.bits.len()].into_boxed_slice();
+    }
+
+    /// Inserts a block ID into the set. Returns true if the block was newly added to the set, false
+    /// if it was already present.
+    ///
+    /// ***Panics*** if the block ID is past the end of the set.
+    pub fn insert(&mut self, id: BlockId) -> bool {
+        let (index, mask) = self.index_and_mask(id);
+        let old = self.bits[index];
+        self.bits[index] = old | mask;
+        old & mask == 0
+    }
+
+    /// Removes a block ID from the set. Returns true if the block was successfully removed from the
+    /// set, false if it was not present.
+    ///
+    /// ***Panics*** if the block ID is past the end of the set.
+    pub fn remove(&mut self, id: BlockId) -> bool {
+        let (index, mask) = self.index_and_mask(id);
+        let old = self.bits[index];
+        self.bits[index] = old & !mask;
+        old & mask != 0
+    }
+
+    /// Returns true if a block ID is in the set, false if it is not.
+    ///
+    /// ***Panics*** if the block ID is past the end of the set.
+    #[must_use]
+    pub fn contains(&self, id: BlockId) -> bool {
+        let (index, mask) = self.index_and_mask(id);
+        self.bits[index] & mask != 0
+    }
+
+    fn index_and_mask(&self, id: BlockId) -> (usize, usize) {
+        assert!(id.index() < self.len, "Block ID {id:?} is too large");
+        (id.index() / usize::BITS as usize, 1 << (id.index() % usize::BITS as usize))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +134,60 @@ mod tests {
         assert_ne!(BlockId::new(0), BlockId::new(1));
         assert!(BlockId::new(0) < BlockId::new(1));
         assert!(BlockId::new(1) > BlockId::new(0));
+    }
+
+    #[test]
+    fn test_block_id_set_insert_remove_contains() {
+        let len = 100;
+        let mut set = BlockIdSet::new(len);
+        for i in 0..len {
+            let id = BlockId::new(i);
+            assert!(!set.contains(id), "id = {id:?}");
+            assert!(set.insert(id));
+            assert!(set.contains(id), "id = {id:?}");
+            assert!(!set.insert(id));
+            assert!(set.contains(id), "id = {id:?}");
+            assert!(set.remove(id));
+            assert!(!set.contains(id), "id = {id:?}");
+            assert!(!set.remove(id));
+            assert!(!set.contains(id), "id = {id:?}");
+        }
+    }
+
+    #[test]
+    fn test_block_id_set_clear() {
+        let len = 100;
+        let mut set = BlockIdSet::new(len);
+        for i in 0..len {
+            let id = BlockId::new(i);
+            assert!(set.insert(id));
+            assert!(set.contains(id));
+        }
+        set.clear();
+        for i in 0..len {
+            let id = BlockId::new(i);
+            assert!(!set.contains(id));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_block_id_set_add_invalid_id() {
+        let mut set = BlockIdSet::new(127);
+        set.insert(BlockId::new(127));
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_block_id_set_remove_invalid_id() {
+        let mut set = BlockIdSet::new(127);
+        set.remove(BlockId::new(127));
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_block_id_set_contains_invalid_id() {
+        let set = BlockIdSet::new(127);
+        let _ = set.contains(BlockId::new(127));
     }
 }
