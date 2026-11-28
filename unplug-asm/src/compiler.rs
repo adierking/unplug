@@ -641,34 +641,6 @@ impl EventDeserializer for AsmDeserializer<'_> {
         }
     }
 
-    fn deserialize_i8_array(&mut self, _len: usize) -> SerResult<Vec<i8>> {
-        unimplemented!()
-    }
-
-    fn deserialize_u8_array(&mut self, _len: usize) -> SerResult<Vec<u8>> {
-        unimplemented!()
-    }
-
-    fn deserialize_i16_array(&mut self, _len: usize) -> SerResult<Vec<i16>> {
-        unimplemented!()
-    }
-
-    fn deserialize_u16_array(&mut self, _len: usize) -> SerResult<Vec<u16>> {
-        unimplemented!()
-    }
-
-    fn deserialize_i32_array(&mut self, _len: usize) -> SerResult<Vec<i32>> {
-        unimplemented!()
-    }
-
-    fn deserialize_u32_array(&mut self, _len: usize) -> SerResult<Vec<u32>> {
-        unimplemented!()
-    }
-
-    fn deserialize_pointer_array(&mut self, _max_len: usize) -> SerResult<Vec<Pointer>> {
-        unimplemented!()
-    }
-
     fn deserialize_atom(&mut self) -> SerResult<Atom> {
         let operand = self.next_operand().ok_or(Error::ExpectedInteger)?;
         match **operand {

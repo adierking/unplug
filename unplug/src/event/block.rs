@@ -136,13 +136,13 @@ impl SerializeEvent for DataBlock {
     type Error = serialize::Error;
     fn serialize(&self, ser: &mut dyn EventSerializer) -> serialize::Result<()> {
         match self {
-            DataBlock::I8Array(arr) => ser.serialize_i8_array(arr),
-            DataBlock::U8Array(arr) => ser.serialize_u8_array(arr),
-            DataBlock::I16Array(arr) => ser.serialize_i16_array(arr),
-            DataBlock::U16Array(arr) => ser.serialize_u16_array(arr),
-            DataBlock::I32Array(arr) => ser.serialize_i32_array(arr),
-            DataBlock::U32Array(arr) => ser.serialize_u32_array(arr),
-            DataBlock::PtrArray(arr) => ser.serialize_pointer_array(arr),
+            DataBlock::I8Array(arr) => arr.iter().try_for_each(|&i| ser.serialize_i8(i)),
+            DataBlock::U8Array(arr) => arr.iter().try_for_each(|&i| ser.serialize_u8(i)),
+            DataBlock::I16Array(arr) => arr.iter().try_for_each(|&i| ser.serialize_i16(i)),
+            DataBlock::U16Array(arr) => arr.iter().try_for_each(|&i| ser.serialize_u16(i)),
+            DataBlock::I32Array(arr) => arr.iter().try_for_each(|&i| ser.serialize_i32(i)),
+            DataBlock::U32Array(arr) => arr.iter().try_for_each(|&i| ser.serialize_u32(i)),
+            DataBlock::PtrArray(arr) => arr.iter().try_for_each(|&p| ser.serialize_pointer(p)),
             DataBlock::ObjBone(bone) => bone.serialize(ser),
             DataBlock::ObjPair(pair) => pair.serialize(ser),
             DataBlock::String(s) => ser.serialize_text(s),

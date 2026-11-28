@@ -134,27 +134,6 @@ pub trait EventSerializer {
     /// Serializes a pointer.
     fn serialize_pointer(&mut self, ptr: Pointer) -> Result<()>;
 
-    /// Serializes an array of signed 8-bit integers.
-    fn serialize_i8_array(&mut self, arr: &[i8]) -> Result<()>;
-
-    /// Serializes an array of unsigned 8-bit integers.
-    fn serialize_u8_array(&mut self, arr: &[u8]) -> Result<()>;
-
-    /// Serializes an array of signed 16-bit integers.
-    fn serialize_i16_array(&mut self, arr: &[i16]) -> Result<()>;
-
-    /// Serializes an array of unsigned 16-bit integers.
-    fn serialize_u16_array(&mut self, arr: &[u16]) -> Result<()>;
-
-    /// Serializes an array of 32-bit integers.
-    fn serialize_i32_array(&mut self, arr: &[i32]) -> Result<()>;
-
-    /// Serializes an array of unsigned 32-bit integers.
-    fn serialize_u32_array(&mut self, arr: &[u32]) -> Result<()>;
-
-    /// Serializes an array of pointers.
-    fn serialize_pointer_array(&mut self, arr: &[Pointer]) -> Result<()>;
-
     /// Serializes an atom expression.
     fn serialize_atom(&mut self, atom: Atom) -> Result<()>;
 
@@ -208,27 +187,6 @@ pub trait EventDeserializer {
 
     /// Deserializes a pointer and returns it.
     fn deserialize_pointer(&mut self) -> Result<Pointer>;
-
-    /// Deserializes an array of `len` signed 8-bit integers.
-    fn deserialize_i8_array(&mut self, len: usize) -> Result<Vec<i8>>;
-
-    /// Deserializes an array of `len` unsigned 8-bit integers.
-    fn deserialize_u8_array(&mut self, len: usize) -> Result<Vec<u8>>;
-
-    /// Deserializes an array of `len` signed 16-bit integers.
-    fn deserialize_i16_array(&mut self, len: usize) -> Result<Vec<i16>>;
-
-    /// Deserializes an array of `len` unsigned 16-bit integers.
-    fn deserialize_u16_array(&mut self, len: usize) -> Result<Vec<u16>>;
-
-    /// Deserializes an array of `len` 32-bit integers.
-    fn deserialize_i32_array(&mut self, len: usize) -> Result<Vec<i32>>;
-
-    /// Deserializes an array of `len` unsigned 32-bit integers.
-    fn deserialize_u32_array(&mut self, len: usize) -> Result<Vec<u32>>;
-
-    /// Deserializes an array of up to `max_len` pointers.
-    fn deserialize_pointer_array(&mut self, max_len: usize) -> Result<Vec<Pointer>>;
 
     /// Deserializes an atom expression and returns it.
     fn deserialize_atom(&mut self) -> Result<Atom>;

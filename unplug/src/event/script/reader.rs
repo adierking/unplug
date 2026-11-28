@@ -453,9 +453,18 @@ impl<'r> ScriptReader<'r> {
                     pending.offset, max_len
                 );
 
+                // We don't have any context on how the array is used, so assume that it contains
+                // nothing but offsets and that it may be terminated by a zero value.
                 self.reader.seek(SeekFrom::Start(pending.offset as u64))?;
                 let mut de = BinDeserializer::new(&mut self.reader);
-                let offsets = de.deserialize_pointer_array(max_len)?;
+                let mut offsets = vec![];
+                for _ in 0..max_len {
+                    let ptr = de.deserialize_pointer()?;
+                    offsets.push(ptr);
+                    if ptr == Pointer::Offset(0) {
+                        break;
+                    }
+                }
 
                 // Just process each offset like it's a reference. This gives us free support for
                 // all data types.
@@ -512,18 +521,30 @@ impl<'r> ScriptReader<'r> {
         kind: &ArrayKind,
         size: usize,
     ) -> Result<DataBlock> {
+        fn do_read<T, R>(len: usize, mut read: R) -> Result<DataBlock>
+        where
+            Vec<T>: Into<DataBlock>,
+            R: FnMut() -> serialize::Result<T>,
+        {
+            let mut arr = Vec::with_capacity(len);
+            for _ in 0..len {
+                arr.push(read()?);
+            }
+            Ok(arr.into())
+        }
+
         let len = size / kind.element_size();
-        Ok(match kind {
-            ArrayKind::I8 => de.deserialize_i8_array(len)?.into(),
-            ArrayKind::U8 => de.deserialize_u8_array(len)?.into(),
-            ArrayKind::I16 => de.deserialize_i16_array(len)?.into(),
-            ArrayKind::U16 => de.deserialize_u16_array(len)?.into(),
-            ArrayKind::I32 => de.deserialize_i32_array(len)?.into(),
-            ArrayKind::U32 => de.deserialize_u32_array(len)?.into(),
+        match kind {
+            ArrayKind::I8 => do_read(len, || de.deserialize_i8()),
+            ArrayKind::U8 => do_read(len, || de.deserialize_u8()),
+            ArrayKind::I16 => do_read(len, || de.deserialize_i16()),
+            ArrayKind::U16 => do_read(len, || de.deserialize_u16()),
+            ArrayKind::I32 => do_read(len, || de.deserialize_i32()),
+            ArrayKind::U32 => do_read(len, || de.deserialize_u32()),
             ArrayKind::Pointer(_) => {
                 panic!("Pointer arrays must be read before other data");
             }
-        })
+        }
     }
 
     /// Returns whether a command error is "known" and should be ignored.

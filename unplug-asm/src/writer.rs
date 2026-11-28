@@ -143,11 +143,6 @@ impl<'a> AsmSerializer<'a> {
         result
     }
 
-    /// Serializes an array of data values.
-    fn serialize_array<T: Copy + Into<Operand>>(&mut self, arr: &[T]) {
-        arr.iter().for_each(|&x| self.push_operand(x.into()));
-    }
-
     /// Postprocess a command.
     fn postprocess_command(cmd: &mut Operation<CmdOp>) {
         if *cmd.opcode == CmdOp::Set {
@@ -228,44 +223,6 @@ impl EventSerializer for AsmSerializer<'_> {
     fn serialize_pointer(&mut self, ptr: Pointer) -> SerResult<()> {
         let reference = self.make_reference(ptr);
         self.push_operand(reference);
-        Ok(())
-    }
-
-    fn serialize_i8_array(&mut self, arr: &[i8]) -> SerResult<()> {
-        self.serialize_array(arr);
-        Ok(())
-    }
-
-    fn serialize_u8_array(&mut self, arr: &[u8]) -> SerResult<()> {
-        self.serialize_array(arr);
-        Ok(())
-    }
-
-    fn serialize_i16_array(&mut self, arr: &[i16]) -> SerResult<()> {
-        self.serialize_array(arr);
-        Ok(())
-    }
-
-    fn serialize_u16_array(&mut self, arr: &[u16]) -> SerResult<()> {
-        self.serialize_array(arr);
-        Ok(())
-    }
-
-    fn serialize_i32_array(&mut self, arr: &[i32]) -> SerResult<()> {
-        self.serialize_array(arr);
-        Ok(())
-    }
-
-    fn serialize_u32_array(&mut self, arr: &[u32]) -> SerResult<()> {
-        self.serialize_array(arr);
-        Ok(())
-    }
-
-    fn serialize_pointer_array(&mut self, arr: &[Pointer]) -> SerResult<()> {
-        for &ptr in arr {
-            let reference = self.make_reference(ptr);
-            self.push_operand(reference);
-        }
         Ok(())
     }
 
