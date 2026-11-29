@@ -266,3 +266,407 @@ impl_serialize!(u32, serialize_u32, deserialize_u32, *);
 impl_serialize!(Pointer, serialize_pointer, deserialize_pointer, *);
 impl_serialize!(Atom, serialize_atom, deserialize_atom, *);
 impl_serialize!(VecText, serialize_text, deserialize_text);
+
+/// A value used by `SimpleSerializer` and `SimpleDeserializer`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SerializedValue {
+    I8(i8),
+    U8(u8),
+    I16(i16),
+    U16(u16),
+    I32(i32),
+    U32(u32),
+    Pointer(Pointer),
+    Atom(Atom),
+    Text(VecText),
+    BeginExpr(ExprOp),
+    EndExpr,
+    BeginCommand(CmdOp),
+    EndCommand,
+    BeginVariadic,
+    EndVariadic,
+    MsgChar(MsgOp),
+}
+
+/// A simple serializer implementation that appends to a list when each serialization method is
+/// called. This makes it easy to flatten an expression tree, inspect/edit it, and then build a new
+/// tree from it using `SimpleDeserializer`.
+#[derive(Debug, Clone)]
+pub struct SimpleSerializer {
+    values: Vec<SerializedValue>,
+}
+
+impl SimpleSerializer {
+    /// Creates a new serializer.
+    pub fn new() -> Self {
+        Self { values: vec![] }
+    }
+
+    /// Consumes the serializer and returns the list of values it serialized.
+    pub fn into_values(self) -> Vec<SerializedValue> {
+        self.values
+    }
+}
+
+impl Default for SimpleSerializer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EventSerializer for SimpleSerializer {
+    fn serialize_i8(&mut self, val: i8) -> Result<()> {
+        self.values.push(SerializedValue::I8(val));
+        Ok(())
+    }
+
+    fn serialize_u8(&mut self, val: u8) -> Result<()> {
+        self.values.push(SerializedValue::U8(val));
+        Ok(())
+    }
+
+    fn serialize_i16(&mut self, val: i16) -> Result<()> {
+        self.values.push(SerializedValue::I16(val));
+        Ok(())
+    }
+
+    fn serialize_u16(&mut self, val: u16) -> Result<()> {
+        self.values.push(SerializedValue::U16(val));
+        Ok(())
+    }
+
+    fn serialize_i32(&mut self, val: i32) -> Result<()> {
+        self.values.push(SerializedValue::I32(val));
+        Ok(())
+    }
+
+    fn serialize_u32(&mut self, val: u32) -> Result<()> {
+        self.values.push(SerializedValue::U32(val));
+        Ok(())
+    }
+
+    fn serialize_pointer(&mut self, ptr: Pointer) -> Result<()> {
+        self.values.push(SerializedValue::Pointer(ptr));
+        Ok(())
+    }
+
+    fn serialize_atom(&mut self, atom: Atom) -> Result<()> {
+        self.values.push(SerializedValue::Atom(atom));
+        Ok(())
+    }
+
+    fn serialize_text(&mut self, text: &VecText) -> Result<()> {
+        self.values.push(SerializedValue::Text(text.clone()));
+        Ok(())
+    }
+
+    fn serialize_rgba(&mut self, rgba: u32) -> Result<()> {
+        self.serialize_u32(rgba)
+    }
+
+    fn begin_expr(&mut self, expr: ExprOp) -> Result<()> {
+        self.values.push(SerializedValue::BeginExpr(expr));
+        Ok(())
+    }
+
+    fn end_expr(&mut self) -> Result<()> {
+        self.values.push(SerializedValue::EndExpr);
+        Ok(())
+    }
+
+    fn begin_command(&mut self, command: CmdOp) -> Result<()> {
+        self.values.push(SerializedValue::BeginCommand(command));
+        Ok(())
+    }
+
+    fn end_command(&mut self) -> Result<()> {
+        self.values.push(SerializedValue::EndCommand);
+        Ok(())
+    }
+
+    fn begin_variadic_args(&mut self, _count: usize) -> Result<()> {
+        self.values.push(SerializedValue::BeginVariadic);
+        Ok(())
+    }
+
+    fn end_variadic_args(&mut self) -> Result<()> {
+        self.values.push(SerializedValue::EndVariadic);
+        Ok(())
+    }
+
+    fn serialize_msg_char(&mut self, ch: MsgOp) -> Result<()> {
+        self.values.push(SerializedValue::MsgChar(ch));
+        Ok(())
+    }
+}
+
+/// A simple deserializer implementation that reads from an iterator when each deserialization
+/// method is called. This does not perform any automatic conversion - each method expects the next
+/// value to be exactly the required type or else it fails.
+pub struct SimpleDeserializer<I: IntoIterator<Item = SerializedValue>> {
+    iter: I::IntoIter,
+    next: Option<SerializedValue>,
+}
+
+impl<I: IntoIterator<Item = SerializedValue>> SimpleDeserializer<I> {
+    /// Creates a new deserializer that reads from `iterable`.
+    pub fn new(iterable: I) -> Self {
+        let mut iter = iterable.into_iter();
+        let next = iter.next();
+        Self { iter, next }
+    }
+
+    /// Match the value at the current cursor position by passing it to `matcher`, and if
+    /// successful, advance to the next one and return it.
+    fn read<T, F>(&mut self, matcher: F) -> Option<T>
+    where
+        F: FnOnce(SerializedValue) -> std::result::Result<T, SerializedValue>,
+    {
+        // The iterator may not be fused, so take care to never call next() once it returns None.
+        match matcher(self.next.take()?) {
+            Ok(val) => {
+                self.next = self.iter.next();
+                Some(val)
+            }
+            Err(val) => {
+                self.next = Some(val);
+                None
+            }
+        }
+    }
+}
+
+impl<I: IntoIterator<Item = SerializedValue>> EventDeserializer for SimpleDeserializer<I> {
+    fn deserialize_i8(&mut self) -> Result<i8> {
+        self.read(|v| match v {
+            SerializedValue::I8(i) => Ok(i),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedInteger)
+    }
+
+    fn deserialize_u8(&mut self) -> Result<u8> {
+        self.read(|v| match v {
+            SerializedValue::U8(i) => Ok(i),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedInteger)
+    }
+
+    fn deserialize_i16(&mut self) -> Result<i16> {
+        self.read(|v| match v {
+            SerializedValue::I16(i) => Ok(i),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedInteger)
+    }
+
+    fn deserialize_u16(&mut self) -> Result<u16> {
+        self.read(|v| match v {
+            SerializedValue::U16(i) => Ok(i),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedInteger)
+    }
+
+    fn deserialize_i32(&mut self) -> Result<i32> {
+        self.read(|v| match v {
+            SerializedValue::I32(i) => Ok(i),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedInteger)
+    }
+
+    fn deserialize_u32(&mut self) -> Result<u32> {
+        self.read(|v| match v {
+            SerializedValue::U32(i) => Ok(i),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedInteger)
+    }
+
+    fn deserialize_pointer(&mut self) -> Result<Pointer> {
+        self.read(|v| match v {
+            SerializedValue::Pointer(p) => Ok(p),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedPointer)
+    }
+
+    fn deserialize_atom(&mut self) -> Result<Atom> {
+        self.read(|v| match v {
+            SerializedValue::Atom(a) => Ok(a),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedAtom)
+    }
+
+    fn deserialize_text(&mut self) -> Result<VecText> {
+        self.read(|v| match v {
+            SerializedValue::Text(t) => Ok(t),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedText)
+    }
+
+    fn deserialize_rgba(&mut self) -> Result<u32> {
+        self.deserialize_u32()
+    }
+
+    fn begin_expr(&mut self) -> Result<ExprOp> {
+        self.read(|v| match v {
+            SerializedValue::BeginExpr(op) => Ok(op),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedExpr)
+    }
+
+    fn end_expr(&mut self) -> Result<()> {
+        self.read(|v| match v {
+            SerializedValue::EndExpr => Ok(()),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedExpr)
+    }
+
+    fn begin_command(&mut self) -> Result<CmdOp> {
+        self.read(|v| match v {
+            SerializedValue::BeginCommand(op) => Ok(op),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedCommand)
+    }
+
+    fn end_command(&mut self) -> Result<()> {
+        self.read(|v| match v {
+            SerializedValue::EndCommand => Ok(()),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedCommand)
+    }
+
+    fn begin_variadic_args(&mut self) -> Result<()> {
+        self.read(|v| match v {
+            SerializedValue::BeginVariadic => Ok(()),
+            other => Err(other),
+        })
+        .ok_or(Error::NoVariadicArgList)
+    }
+
+    fn have_variadic_arg(&mut self) -> Result<bool> {
+        Ok(self.next.is_some() && !matches!(self.next, Some(SerializedValue::EndVariadic)))
+    }
+
+    fn end_variadic_args(&mut self) -> Result<()> {
+        self.read(|v| match v {
+            SerializedValue::EndVariadic => Ok(()),
+            other => Err(other),
+        })
+        .ok_or(Error::NoVariadicArgList)
+    }
+
+    fn deserialize_msg_char(&mut self) -> Result<MsgOp> {
+        self.read(|v| match v {
+            SerializedValue::MsgChar(ch) => Ok(ch),
+            other => Err(other),
+        })
+        .ok_or(Error::ExpectedMessage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::LazyLock;
+
+    static VALUES: LazyLock<Vec<SerializedValue>> = LazyLock::new(|| {
+        vec![
+            SerializedValue::I8(1),
+            SerializedValue::U8(2),
+            SerializedValue::I16(3),
+            SerializedValue::U16(4),
+            SerializedValue::I32(5),
+            SerializedValue::U32(6),
+            SerializedValue::Pointer(Pointer::Offset(7)),
+            SerializedValue::Atom(Atom::Color),
+            SerializedValue::Text(VecText::encode("Hello!").unwrap()),
+            SerializedValue::U32(8),
+            SerializedValue::BeginExpr(ExprOp::Result1),
+            SerializedValue::EndExpr,
+            SerializedValue::BeginCommand(CmdOp::Return),
+            SerializedValue::EndCommand,
+            SerializedValue::BeginVariadic,
+            SerializedValue::I8(9),
+            SerializedValue::EndVariadic,
+            SerializedValue::MsgChar(MsgOp::Char(b'A')),
+        ]
+    });
+
+    #[test]
+    fn test_simple_serializer() {
+        let mut ser = SimpleSerializer::new();
+        ser.serialize_i8(1).unwrap();
+        ser.serialize_u8(2).unwrap();
+        ser.serialize_i16(3).unwrap();
+        ser.serialize_u16(4).unwrap();
+        ser.serialize_i32(5).unwrap();
+        ser.serialize_u32(6).unwrap();
+        ser.serialize_pointer(Pointer::Offset(7)).unwrap();
+
+        ser.serialize_atom(Atom::Color).unwrap();
+        ser.serialize_text(&VecText::encode("Hello!").unwrap()).unwrap();
+        ser.serialize_rgba(8).unwrap();
+
+        ser.begin_expr(ExprOp::Result1).unwrap();
+        ser.end_expr().unwrap();
+
+        ser.begin_command(CmdOp::Return).unwrap();
+        ser.end_command().unwrap();
+
+        ser.begin_variadic_args(0).unwrap();
+        ser.serialize_i8(9).unwrap();
+        ser.end_variadic_args().unwrap();
+
+        ser.serialize_msg_char(MsgOp::Char(b'A')).unwrap();
+
+        let values = ser.into_values();
+        assert_eq!(values, *VALUES);
+    }
+
+    #[test]
+    fn test_simple_deserializer() {
+        let mut de = SimpleDeserializer::new(VALUES.clone());
+        assert_eq!(de.deserialize_i8().unwrap(), 1);
+        assert_eq!(de.deserialize_u8().unwrap(), 2);
+        assert_eq!(de.deserialize_i16().unwrap(), 3);
+        assert_eq!(de.deserialize_u16().unwrap(), 4);
+        assert_eq!(de.deserialize_i32().unwrap(), 5);
+        assert_eq!(de.deserialize_u32().unwrap(), 6);
+        assert_eq!(de.deserialize_pointer().unwrap(), Pointer::Offset(7));
+
+        // Make sure errors don't desync the stream.
+        assert!(de.deserialize_i8().is_err());
+
+        assert_eq!(de.deserialize_atom().unwrap(), Atom::Color);
+        assert_eq!(de.deserialize_text().unwrap(), VecText::encode("Hello!").unwrap());
+        assert_eq!(de.deserialize_rgba().unwrap(), 8);
+
+        assert_eq!(de.begin_expr().unwrap(), ExprOp::Result1);
+        assert!(de.end_expr().is_ok());
+
+        assert_eq!(de.begin_command().unwrap(), CmdOp::Return);
+        assert!(de.end_command().is_ok());
+
+        assert!(de.begin_variadic_args().is_ok());
+        assert!(de.have_variadic_arg().unwrap());
+        assert_eq!(de.deserialize_i8().unwrap(), 9);
+        assert!(!de.have_variadic_arg().unwrap());
+        assert!(de.end_variadic_args().is_ok());
+
+        assert_eq!(de.deserialize_msg_char().unwrap(), MsgOp::Char(b'A'));
+
+        // Make sure we properly handle being at the end.
+        assert!(!de.have_variadic_arg().unwrap());
+        assert!(de.deserialize_i8().is_err());
+    }
+}
