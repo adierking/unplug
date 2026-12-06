@@ -272,7 +272,7 @@ impl<'a> ScriptWriter<'a> {
     /// Sorts the script blobs by offset according to `layout`.
     fn sort_blobs(&mut self, layout: &ScriptLayout) {
         let mut src_offsets = BlockOffsetMap::new(self.script.len());
-        for &loc in layout.block_offsets() {
+        for &loc in layout.blocks_by_offset() {
             src_offsets.insert(loc.id, loc.offset);
         }
         for blob in &mut self.blobs {

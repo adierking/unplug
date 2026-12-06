@@ -83,9 +83,13 @@ impl CommandLocation {
 
 #[derive(Clone)]
 pub struct ScriptLayout {
-    /// A list of each block's location in the source file. The list is sorted by offset and each
-    /// block appears exactly once. This is useful for resolving `AddressOf` expressions.
-    block_offsets: Vec<BlockLocation>,
+    /// Each block's location in the source file, sorted by ID. Each block appears exactly once.
+    /// This is useful for resolving `AddressOf` expressions.
+    blocks_by_id: Vec<BlockLocation>,
+
+    /// Each block's location in the source file, sorted by offset. Each block appears exactly once.
+    /// This is useful for resolving `AddressOf` expressions.
+    blocks_by_offset: Vec<BlockLocation>,
 
     /// The side-effects of each subroutine as determined by a `ScriptAnalyzer`.
     subroutines: SubroutineEffectsMap,
@@ -95,20 +99,26 @@ impl ScriptLayout {
     /// Constructs a new `ScriptLayout`. `block_offsets` is a list of each block's offset in order by
     /// block ID.
     pub fn new(block_offsets: Vec<u32>, subroutines: SubroutineEffectsMap) -> Self {
-        // Representing block_offsets in this fashion lets us guarantee that each block will appear
-        // in the list exactly once. This is an important constraint for safe mutable iteration.
-        let mut block_offsets: Vec<_> = block_offsets
+        let blocks_by_id: Vec<_> = block_offsets
             .into_iter()
             .enumerate()
             .map(|(i, o)| BlockLocation::new(i.into(), o))
             .collect();
-        block_offsets.sort_unstable_by_key(|loc| loc.offset);
-        Self { block_offsets, subroutines }
+        // Representing this in this fashion lets us guarantee that each block will appear in the
+        // list exactly once. This is an important constraint for safe mutable iteration.
+        let mut blocks_by_offset = blocks_by_id.clone();
+        blocks_by_offset.sort_unstable_by_key(|loc| loc.offset);
+        Self { blocks_by_id, blocks_by_offset, subroutines }
+    }
+
+    /// Returns a reference to the script's block offset list, sorted by ID.
+    pub fn blocks_by_id(&self) -> &[BlockLocation] {
+        &self.blocks_by_id
     }
 
     /// Returns a reference to the script's block offset list, sorted by offset.
-    pub fn block_offsets(&self) -> &[BlockLocation] {
-        &self.block_offsets
+    pub fn blocks_by_offset(&self) -> &[BlockLocation] {
+        &self.blocks_by_offset
     }
 
     /// Returns a reference to the script's subroutine side-effects map.
@@ -116,10 +126,15 @@ impl ScriptLayout {
         &self.subroutines
     }
 
+    /// Looks up the offset of block `id`.
+    pub fn block_offset(&self, id: BlockId) -> u32 {
+        id.get(&self.blocks_by_id).offset
+    }
+
     /// Looks up the ID of the block at `offset`.
-    pub fn resolve_offset(&self, offset: u32) -> Result<BlockId> {
-        match self.block_offsets.binary_search_by_key(&offset, |loc| loc.offset) {
-            Ok(i) => Ok(self.block_offsets[i].id),
+    pub fn block_at_offset(&self, offset: u32) -> Result<BlockId> {
+        match self.blocks_by_offset.binary_search_by_key(&offset, |loc| loc.offset) {
+            Ok(i) => Ok(self.blocks_by_offset[i].id),
             Err(_) => Err(Error::InvalidOffset(offset)),
         }
     }
@@ -200,10 +215,10 @@ impl Script {
             None => panic!("Script does not have layout information"),
         };
         assert!(
-            layout.block_offsets.len() == self.blocks.len(),
+            layout.blocks_by_offset.len() == self.blocks.len(),
             "Script layout does not match the current block list"
         );
-        BlocksOrdered { blocks: &self.blocks, locations: layout.block_offsets.iter() }
+        BlocksOrdered { blocks: &self.blocks, locations: layout.blocks_by_offset.iter() }
     }
 
     /// Returns a mutable iterator over the blocks in the script ordered by offset.
@@ -214,13 +229,13 @@ impl Script {
             None => panic!("Script does not have layout information"),
         };
         assert!(
-            layout.block_offsets.len() == self.len(),
+            layout.blocks_by_offset.len() == self.len(),
             "Script layout does not match the current block list"
         );
         BlocksOrderedMut {
             blocks: self.blocks.as_mut_ptr(),
             len: self.len(),
-            locations: layout.block_offsets.iter(),
+            locations: layout.blocks_by_offset.iter(),
         }
     }
 
@@ -254,7 +269,7 @@ impl Script {
             Pointer::Block(id) if id.index() < self.len() => Ok(id),
             Pointer::Block(id) => Err(Error::InvalidId(id)),
             Pointer::Offset(offset) => {
-                self.layout().ok_or(Error::MissingLayout)?.resolve_offset(offset)
+                self.layout().ok_or(Error::MissingLayout)?.block_at_offset(offset)
             }
         }
     }

@@ -109,11 +109,12 @@ impl<'a> AsmSerializer<'a> {
             let block = self.script.resolve_pointer(ptr).unwrap();
             self.asm.refs.push(block);
 
+            let offset = self.script.layout().unwrap().block_offset(block);
             let label = match self.labels.find_block(block).first() {
                 Some(&label) => label,
                 None => self
                     .labels
-                    .insert_new(format!("loc_{}", block.index()), block, Span::EMPTY)
+                    .insert_new(format!("loc_{:05x}", offset), block, Span::EMPTY)
                     .unwrap(),
             };
 
@@ -429,7 +430,8 @@ impl<'a> ProgramBuilder<'a> {
             self.add_code(block)?;
         }
 
-        let name = format!("sub_{}", entry_point.index());
+        let offset = self.script.layout().unwrap().block_offset(entry_point);
+        let name = format!("sub_{:05x}", offset);
         match self.program.labels.find_block(entry_point).first() {
             Some(&label) => self.program.labels.rename(label, name)?,
             None => self.program.labels.insert_new(name, entry_point, Span::EMPTY)?,
@@ -496,7 +498,7 @@ impl<'a> ProgramBuilder<'a> {
         }
 
         let mut src_offsets = BlockOffsetMap::new(self.script.len());
-        for &loc in layout.block_offsets() {
+        for loc in layout.blocks_by_offset() {
             src_offsets.insert(loc.id, loc.offset);
         }
 

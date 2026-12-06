@@ -313,10 +313,16 @@ pub fn assert_scripts_match(script1: &Script, script2: &Script) {
     let mut subs1 = layout1.subroutines().keys().copied().collect::<Vec<_>>();
     let mut subs2 = layout2.subroutines().keys().copied().collect::<Vec<_>>();
     assert_eq!(subs1.len(), subs2.len());
-    let offsets1 =
-        layout1.block_offsets().iter().map(|loc| (loc.id, loc.offset)).collect::<HashMap<_, _>>();
-    let offsets2 =
-        layout2.block_offsets().iter().map(|loc| (loc.id, loc.offset)).collect::<HashMap<_, _>>();
+    let offsets1 = layout1
+        .blocks_by_offset()
+        .iter()
+        .map(|loc| (loc.id, loc.offset))
+        .collect::<HashMap<_, _>>();
+    let offsets2 = layout2
+        .blocks_by_offset()
+        .iter()
+        .map(|loc| (loc.id, loc.offset))
+        .collect::<HashMap<_, _>>();
     subs1.sort_unstable_by_key(|a| offsets1[a]);
     subs2.sort_unstable_by_key(|a| offsets2[a]);
 
