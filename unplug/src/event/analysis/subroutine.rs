@@ -3,7 +3,6 @@ use crate::event::script::Postorder;
 use crate::event::{Block, BlockId, Command, Pointer};
 use std::collections::{HashMap, HashSet};
 
-pub type SubroutineEffectsMap = HashMap<BlockId, SubroutineEffects>;
 pub(super) type SubroutineInfoMap = HashMap<BlockId, SubroutineInfo>;
 
 /// Information about a subroutine's side effects which is needed to analyze calls to it.
@@ -69,13 +68,8 @@ impl SubroutineInfo {
     /// `exit_points` lists with the results.
     fn find_blocks(&mut self, blocks: &[Block], id: BlockId) {
         self.postorder.extend(Postorder::new(blocks, id));
-
-        // Exit points have no next_block
         self.exit_points.extend(
-            self.postorder
-                .iter()
-                .filter(|id| id.get(blocks).code().unwrap().next_block.is_none())
-                .copied(),
+            self.postorder.iter().filter(|id| id.get(blocks).logical_next().is_none()).copied(),
         );
     }
 
@@ -83,8 +77,8 @@ impl SubroutineInfo {
     /// with the results.
     fn find_calls(&mut self, blocks: &[Block]) {
         for &id in &self.postorder {
-            let code = id.get(blocks).code().unwrap();
-            for cmd in &code.commands {
+            let commands = id.get(blocks).commands().expect("expected a code block");
+            for cmd in commands {
                 if let Command::Run(ptr) = cmd {
                     if let Pointer::Block(entry_point) = *ptr {
                         if !self.calls.contains(&entry_point) {
@@ -102,14 +96,34 @@ impl SubroutineInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::CodeBlock;
+    use crate::event::command::IfArgs;
+    use crate::event::{BlockContents, Expr};
 
-    fn empty_block(next_index: Option<usize>, else_index: Option<usize>) -> Block {
-        Block::Code(CodeBlock {
-            commands: vec![],
-            next_block: next_index.map(|i| BlockId::new(i).into()),
-            else_block: else_index.map(|i| BlockId::new(i).into()),
-        })
+    fn if_else(true_block: usize, false_block: usize) -> Block {
+        Block {
+            next: Some(true_block.into()),
+            contents: BlockContents::Code(vec![Command::If(
+                IfArgs { condition: Expr::imm(1), else_target: Pointer::Block(false_block.into()) }
+                    .into(),
+            )]),
+            ..Default::default()
+        }
+    }
+
+    fn jump(to: usize, next: Option<usize>) -> Block {
+        Block {
+            next: next.map(BlockId::new),
+            contents: BlockContents::Code(vec![Command::Goto(Pointer::Block(to.into()))]),
+            ..Default::default()
+        }
+    }
+
+    fn ret(next: Option<usize>) -> Block {
+        Block {
+            next: next.map(BlockId::new),
+            contents: BlockContents::Code(vec![Command::Return]),
+            ..Default::default()
+        }
     }
 
     fn block_ids(indexes: &[usize]) -> Vec<BlockId> {
@@ -119,16 +133,16 @@ mod tests {
     #[test]
     fn test_sub_from_blocks() {
         let blocks: &[Block] = &[
-            /* 0 */ empty_block(Some(1), None),
-            /* 1 */ empty_block(Some(2), Some(3)),
-            /* 2 */ empty_block(Some(4), Some(5)),
-            /* 3 */ empty_block(Some(6), Some(7)),
-            /* 4 */ empty_block(Some(8), None),
-            /* 5 */ empty_block(None, None),
-            /* 6 */ empty_block(Some(8), None),
-            /* 7 */ empty_block(None, None),
-            /* 8 */ empty_block(Some(0), None),
-            /* 9 (unreachable) */ empty_block(None, None),
+            /* 0 */ jump(1, Some(1)),
+            /* 1 */ if_else(2, 3),
+            /* 2 */ if_else(4, 5),
+            /* 3 */ if_else(6, 7),
+            /* 4 */ jump(8, Some(5)),
+            /* 5 */ ret(Some(6)),
+            /* 6 */ jump(8, Some(7)),
+            /* 7 */ ret(Some(8)),
+            /* 8 */ jump(0, Some(9)),
+            /* 9 (unreachable) */ ret(None),
         ];
         let sub = SubroutineInfo::from_blocks(blocks, BlockId::new(0));
         assert_eq!(sub.entry_point, BlockId::new(0));

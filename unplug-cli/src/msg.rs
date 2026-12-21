@@ -6,11 +6,10 @@ pub use reader::MessageReader;
 pub use writer::MessageWriter;
 
 use anyhow::{Result, anyhow, ensure};
-use std::fmt;
+use std::{fmt, iter};
 use unplug::data::{Resource, Stage};
 use unplug::event::msg::MsgArgs;
-use unplug::event::script::CommandLocation;
-use unplug::event::{Command, Script};
+use unplug::event::{BlockId, Command, Script};
 
 /// Describes the file where a message is located.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -81,13 +80,14 @@ impl fmt::Display for MessageId {
 /// If a command is for a non-empty message, return its ID and message arguments.
 fn filter_message(
     source: MessageSource,
-    loc: CommandLocation,
+    block_id: BlockId,
+    index: usize,
     command: &Command,
 ) -> Option<(MessageId, &MsgArgs)> {
     if let Command::Msg(arg) | Command::Select(arg) = command
         && !arg.commands.is_empty()
     {
-        return Some((MessageId::new(source, loc.block.id.index(), loc.index), arg));
+        return Some((MessageId::new(source, block_id.index(), index), arg));
     }
     None
 }
@@ -95,13 +95,14 @@ fn filter_message(
 /// If a mutable command is for a non-empty message, return its ID and message arguments.
 fn filter_message_mut(
     source: MessageSource,
-    loc: CommandLocation,
+    block_id: BlockId,
+    index: usize,
     command: &mut Command,
 ) -> Option<(MessageId, &mut MsgArgs)> {
     if let Command::Msg(arg) | Command::Select(arg) = command
         && !arg.commands.is_empty()
     {
-        return Some((MessageId::new(source, loc.block.id.index(), loc.index), arg));
+        return Some((MessageId::new(source, block_id.index(), index), arg));
     }
     None
 }
@@ -111,7 +112,18 @@ pub fn iter_messages(
     source: MessageSource,
     script: &Script,
 ) -> impl Iterator<Item = (MessageId, &MsgArgs)> {
-    script.commands_ordered().filter_map(move |(l, c)| filter_message(source, l, c))
+    script
+        .iter_block_contents()
+        .flat_map(|(id, contents)| {
+            contents
+                .commands()
+                .map(|c| c.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .zip(iter::repeat(id))
+        })
+        .filter_map(move |((i, c), id)| filter_message(source, id, i, c))
 }
 
 /// Returns a mutable iterator over the messages in a script.
@@ -119,7 +131,18 @@ pub fn iter_messages_mut(
     source: MessageSource,
     script: &mut Script,
 ) -> impl Iterator<Item = (MessageId, &mut MsgArgs)> {
-    script.commands_ordered_mut().filter_map(move |(l, c)| filter_message_mut(source, l, c))
+    script
+        .iter_block_contents_mut()
+        .flat_map(|(id, contents)| {
+            contents
+                .commands_mut()
+                .map(|c| c.as_mut_slice())
+                .unwrap_or_default()
+                .iter_mut()
+                .enumerate()
+                .zip(iter::repeat(id))
+        })
+        .filter_map(move |((i, c), id)| filter_message_mut(source, id, i, c))
 }
 
 #[cfg(test)]

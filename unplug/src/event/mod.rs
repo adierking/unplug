@@ -10,7 +10,7 @@ pub mod pointer;
 pub mod script;
 pub mod serialize;
 
-pub use block::{Block, CodeBlock, DataBlock};
+pub use block::{Block, BlockContents};
 pub use block_id::BlockId;
 pub use command::Command;
 pub use expr::{Expr, SetExpr};

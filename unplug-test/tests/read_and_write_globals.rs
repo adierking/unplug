@@ -7,7 +7,7 @@ use unplug::common::Text;
 use unplug::data::Object;
 use unplug::dvd::{ArchiveReader, OpenFile};
 use unplug::event::command::PrintFArgs;
-use unplug::event::{Block, CodeBlock, Command};
+use unplug::event::{BlockContents, Command};
 use unplug::globals::{Collider, GlobalsBuilder, GlobalsReader, Material, Shape};
 use unplug_test as common;
 
@@ -133,15 +133,11 @@ fn test_rebuild_globals_libs() -> Result<()> {
 
     // Change one of the blocks so we know it isn't just copied
     info!("Building new globals with altered libs");
-    let new_block = Block::Code(CodeBlock {
-        commands: vec![
-            Command::PrintF(PrintFArgs(Text::encode("bunger")?).into()),
-            Command::Return,
-        ],
-        next_block: None,
-        else_block: None,
-    });
-    *original_libs.script.block_mut(original_libs.entry_points[361]) = new_block.clone();
+    let new_block = BlockContents::Code(vec![
+        Command::PrintF(PrintFArgs(Text::encode("bunger")?).into()),
+        Command::Return,
+    ]);
+    *original_libs.script.block_contents_mut(original_libs.entry_points[361]) = new_block.clone();
 
     let mut temp = tempfile()?;
     GlobalsBuilder::new().base(&mut original).libs(&original_libs).write_to(&mut temp)?;

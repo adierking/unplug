@@ -5,8 +5,9 @@ use compiler::ShopCompiler;
 use parser::ShopParser;
 
 use crate::data::{Atc, Item};
-use crate::event::analysis::Label;
-use crate::event::{BlockId, Command, Pointer, Script, SetExpr};
+use crate::event::analysis::{Label, SubroutineEffects};
+use crate::event::script::InsertAt;
+use crate::event::{BlockContents, BlockId, Command, Pointer, Script, SetExpr};
 use std::collections::HashSet;
 use thiserror::Error;
 use tracing::debug;
@@ -41,12 +42,10 @@ fn find_shop_setup(script: &Script) -> Result<BlockId> {
     // technically kill the shop vars, so if we sort by the number of killed labels then the first
     // one is likely to be our goal.
     debug!("Searching for shop setup routine");
-    let layout = script.layout().expect("missing script layout");
-    let mut candidates: Vec<_> = layout
-        .subroutines()
-        .iter()
+    let analysis = script.analysis().expect("missing script analysis");
+    let mut candidates: Vec<(BlockId, &SubroutineEffects)> = analysis
+        .iter_subroutines()
         .filter(|(_, e)| e.killed.contains(&Label::Variable(SHOP_ITEM_FIRST as i16)))
-        .map(|(block, e)| (*block, e))
         .collect();
     candidates.sort_unstable_by_key(|(_, e)| e.killed.len());
     for (block, _) in candidates {
@@ -59,12 +58,13 @@ fn find_shop_setup(script: &Script) -> Result<BlockId> {
     Err(Error::ShopCodeNotFound)
 }
 
-fn is_shop_setup(script: &Script, block: BlockId, visited: &mut HashSet<BlockId>) -> bool {
-    if !visited.insert(block) {
+fn is_shop_setup(script: &Script, block_id: BlockId, visited: &mut HashSet<BlockId>) -> bool {
+    if !visited.insert(block_id) {
         return false;
     }
-    let code = script.block(block).code().unwrap();
-    for command in &code.commands {
+    let block = script.block(block_id);
+    let commands = block.commands().expect("expected a code block");
+    for command in commands {
         if let Command::Set(arg) = command
             && let SetExpr::Variable(e) = &arg.target
         {
@@ -74,11 +74,11 @@ fn is_shop_setup(script: &Script, block: BlockId, visited: &mut HashSet<BlockId>
             }
         }
     }
-    if let Some(Pointer::Block(next_block)) = code.next_block {
+    if let Some(Pointer::Block(next_block)) = block.logical_next() {
         if is_shop_setup(script, next_block, visited) {
             return true;
         }
-        if let Some(Pointer::Block(else_block)) = code.else_block {
+        if let Some(Pointer::Block(else_block)) = block.logical_else() {
             return is_shop_setup(script, else_block, visited);
         }
     }
@@ -169,8 +169,14 @@ impl Shop {
     /// Recompiles the shop and replaces the shop setup subroutine in `script`. Usually this should
     /// be the script for stage05 (Chibi-House).
     pub fn compile(&self, script: &mut Script) -> Result<()> {
+        let shop_script = ShopCompiler::new().compile(&self.slots);
         let shop_block = find_shop_setup(script)?;
-        ShopCompiler::new(script).compile(&self.slots).replace(shop_block);
+        for id in script.reverse_postorder(shop_block) {
+            *script.block_contents_mut(id) = BlockContents::Empty;
+        }
+        script
+            .insert_script(InsertAt::After(shop_block), shop_script)
+            .expect("script insertion failed");
         Ok(())
     }
 

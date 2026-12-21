@@ -12,9 +12,8 @@ use std::io::{self, Write};
 use unplug::common::{Text, VecText};
 use unplug::data::Resource;
 use unplug::event::opcodes::{Atom, CmdOp, ExprOp, MsgOp};
-use unplug::event::script::{BlockOffsetMap, ScriptLayout};
 use unplug::event::serialize::{EventSerializer, Result as SerResult, SerializeEvent};
-use unplug::event::{self, BlockId, DataBlock, Pointer, Script};
+use unplug::event::{BlockId, Pointer, Script};
 use unplug::globals::Libs;
 use unplug::stage::{Event, Stage};
 
@@ -25,68 +24,34 @@ const TAB_SIZE: usize = 8;
 /// Vertical tab character (`\v`).
 const VT: char = '\x0b';
 
-/// Holds assembly code produced by `AsmSerializer`.
-#[derive(Debug, Default, Clone)]
-struct SerializedAsm {
-    /// The content of the serialized data.
-    content: Option<BlockContent>,
-    /// Block IDs that the commands reference. This may contain duplicates.
-    refs: Vec<BlockId>,
-}
-
-impl SerializedAsm {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    /// Returns the inner code. ***Panics*** if this is not a code block.
-    fn into_code(self) -> Vec<Operation<CmdOp>> {
-        match self.content {
-            None => vec![],
-            Some(BlockContent::Code(code)) => code,
-            Some(BlockContent::Data(_)) => panic!("Unexpected data"),
-        }
-    }
-
-    /// Returns the inner data. ***Panics*** if this is not a data block.
-    fn into_data(self) -> Vec<Located<Operand>> {
-        match self.content {
-            None => vec![],
-            Some(BlockContent::Code(_)) => panic!("Unexpected code"),
-            Some(BlockContent::Data(data)) => data,
-        }
-    }
-}
-
 /// `EventSerializer` implementation which transforms event data into assembly instructions.
 struct AsmSerializer<'a> {
     /// The script which commands are part of.
     script: &'a Script,
     /// The global label map.
     labels: &'a mut LabelMap,
-    /// The resulting assembly code.
-    asm: SerializedAsm,
     /// The operation to add new operands to.
     operation: Option<CodeOperation>,
     /// The stack to save the current operation to when beginning a sub-operation.
     stack: Vec<CodeOperation>,
+    /// The resulting block.
+    result: Option<BlockContent>,
 }
 
 impl<'a> AsmSerializer<'a> {
     fn new(script: &'a Script, labels: &'a mut LabelMap) -> Self {
-        Self { script, labels, asm: SerializedAsm::new(), operation: None, stack: vec![] }
+        Self { script, labels, operation: None, stack: vec![], result: None }
     }
 
-    /// Consumes this serializer, returning the built assembly code.
-    fn finish(self) -> SerializedAsm {
+    /// Consumes this serializer, returning the built assembly code (if any).
+    fn finish(self) -> Option<BlockContent> {
+        assert!(self.stack.is_empty());
         match self.operation {
             Some(CodeOperation::Command(_)) => panic!("unterminated command"),
             Some(CodeOperation::Expr(_)) => panic!("unterminated expression"),
             Some(CodeOperation::MsgCommand(_)) => panic!("unterminated message command"),
-            None => (),
+            None => self.result,
         }
-        assert!(self.stack.is_empty());
-        self.asm
     }
 
     /// Pushes a new operand onto the current operation.
@@ -94,7 +59,7 @@ impl<'a> AsmSerializer<'a> {
         if let Some(op) = &mut self.operation {
             op.push_operand(operand.into());
         } else {
-            match self.asm.content.get_or_insert(BlockContent::Data(vec![])) {
+            match self.result.get_or_insert(BlockContent::Data(vec![])) {
                 BlockContent::Data(data) => data.push(operand.into()),
                 _ => panic!("Unexpected operand: {:?}", operand),
             }
@@ -106,16 +71,19 @@ impl<'a> AsmSerializer<'a> {
         if ptr.is_in_header() {
             Operand::Offset(ptr.offset().unwrap())
         } else {
-            let block = self.script.resolve_pointer(ptr).unwrap();
-            self.asm.refs.push(block);
+            let block = self.script.block_at_pointer(ptr).unwrap();
+            let offset = self
+                .script
+                .block(block)
+                .offset
+                .map(|o| o as usize)
+                .unwrap_or_else(|| block.index());
 
-            let offset = self.script.layout().unwrap().block_offset(block);
             let label = match self.labels.find_block(block).first() {
                 Some(&label) => label,
-                None => self
-                    .labels
-                    .insert_new(format!("loc_{:05x}", offset), block, Span::EMPTY)
-                    .unwrap(),
+                None => {
+                    self.labels.insert_new(format!("loc_{offset:05x}"), block, Span::EMPTY).unwrap()
+                }
             };
 
             // If this command is if-like, use an ElseLabel so that "else" is displayed before it.
@@ -260,7 +228,7 @@ impl EventSerializer for AsmSerializer<'_> {
     fn end_command(&mut self) -> SerResult<()> {
         let mut command = self.end_operation().into_command();
         Self::postprocess_command(&mut command);
-        match self.asm.content.get_or_insert(BlockContent::Code(vec![])) {
+        match self.result.get_or_insert(BlockContent::Code(vec![])) {
             BlockContent::Code(code) => code.push(command),
             _ => panic!("Unexpected command"),
         }
@@ -353,7 +321,6 @@ pub struct ProgramBuilder<'a> {
     script: &'a Script,
     stage: Option<&'a Stage>,
     program: Program,
-    queue: Vec<BlockId>,
 }
 
 impl<'a> ProgramBuilder<'a> {
@@ -366,21 +333,20 @@ impl<'a> ProgramBuilder<'a> {
     }
 
     fn new_impl(target: Option<Target>, script: &'a Script, stage: Option<&'a Stage>) -> Self {
-        let blocks = (0..script.len()).map(|_| Block::new()).collect::<Vec<_>>();
-        let mut program = Program::with_blocks(blocks, None);
+        let blocks = vec![Block::new(); script.len()];
+        let mut program = Program::with_blocks(blocks, script.first_block_id());
         program.target = target.map(Located::new);
-        Self { script, stage, program, queue: vec![] }
+        Self { script, stage, program }
     }
 
     /// Adds a script entry point of type `kind` beginning at `block_id` to the program.
     pub fn add_entry_point(&mut self, kind: EntryPoint, block_id: BlockId) -> Result<()> {
-        self.add_subroutine(block_id)?;
         self.program.entry_points.insert(kind, Located::new(block_id));
         let block = block_id.get_mut(&mut self.program.blocks);
         if !block.flags.contains(BlockFlags::ENTRY_POINT) {
             block.flags.insert(BlockFlags::ENTRY_POINT);
             let name = match kind {
-                EntryPoint::Lib(index) => format!("lib_{}", index),
+                EntryPoint::Lib(index) => format!("lib_{index}"),
                 EntryPoint::Event(Event::Prologue) => "evt_prologue".to_owned(),
                 EntryPoint::Event(Event::Startup) => "evt_startup".to_owned(),
                 EntryPoint::Event(Event::Dead) => "evt_dead".to_owned(),
@@ -390,9 +356,9 @@ impl<'a> ProgramBuilder<'a> {
                 EntryPoint::Event(Event::Interact(id)) => {
                     if let Some(stage) = self.stage {
                         let object = stage.object(id).unwrap().id.name();
-                        format!("evt_{}_{}", object, id)
+                        format!("evt_{object}_{id}")
                     } else {
-                        format!("evt_interact_{}", id)
+                        format!("evt_interact_{id}")
                     }
                 }
             };
@@ -404,116 +370,32 @@ impl<'a> ProgramBuilder<'a> {
         Ok(())
     }
 
-    /// Finishes building the program, consumes this builder, and returns the built program.
-    pub fn finish(mut self) -> Program {
-        if let Some(layout) = self.script.layout() {
-            self.sort_blocks(layout);
-        } else if !self.program.blocks.is_empty() {
-            // Blocks are already in program order
-            self.program.first_block = Some(BlockId::new(0));
-            for (i, block) in self.program.blocks.iter_mut().enumerate().rev().skip(1) {
-                block.next = Some(BlockId::new(i + 1));
-            }
+    /// Finishes building the program, consumes this builder, and returns the built program if
+    /// successful.
+    pub fn finish(mut self) -> Result<Program> {
+        for (pblock, sblock) in self.program.blocks.iter_mut().zip(self.script.blocks()) {
+            let mut ser = AsmSerializer::new(self.script, &mut self.program.labels);
+            sblock.contents.serialize(&mut ser)?;
+            pblock.content = ser.finish();
+            pblock.next = sblock.next;
         }
         self.program.mark_subroutines();
-        self.program
-    }
-
-    /// Adds the subroutine at `entry_point` to the program.
-    fn add_subroutine(&mut self, entry_point: BlockId) -> Result<()> {
-        if !entry_point.get(&self.program.blocks).is_empty() {
-            return Ok(());
-        }
-
-        let order = self.script.reverse_postorder(entry_point);
-        for &block in &order {
-            self.add_code(block)?;
-        }
-
-        let offset = self.script.layout().unwrap().block_offset(entry_point);
-        let name = format!("sub_{:05x}", offset);
-        match self.program.labels.find_block(entry_point).first() {
-            Some(&label) => self.program.labels.rename(label, name)?,
-            None => self.program.labels.insert_new(name, entry_point, Span::EMPTY)?,
-        };
-
-        while let Some(block) = self.queue.pop() {
-            match self.script.block(block) {
-                event::Block::Placeholder => panic!("Block {:?} is a placeholder", block),
-                event::Block::Code(_) => self.add_subroutine(block)?,
-                event::Block::Data(data) => self.add_data(block, data)?,
-            };
-        }
-        Ok(())
-    }
-
-    /// Adds the data block at `block_id` to the program.
-    fn add_data(&mut self, block_id: BlockId, data: &DataBlock) -> Result<()> {
-        let block = block_id.get_mut(&mut self.program.blocks);
-        if !block.is_empty() {
-            return Ok(());
-        }
-
-        let mut ser = AsmSerializer::new(self.script, &mut self.program.labels);
-        data.serialize(&mut ser)?;
-        let serialized = ser.finish();
-
-        self.queue.extend_from_slice(&serialized.refs);
-        block.content = Some(BlockContent::Data(serialized.into_data()));
-        Ok(())
-    }
-
-    /// Adds the code block at `block_id` to the program.
-    fn add_code(&mut self, block_id: BlockId) -> Result<()> {
-        let block = block_id.get_mut(&mut self.program.blocks);
-        if !block.is_empty() {
-            return Ok(());
-        }
-
-        // This is modeled after ScriptWriter
-        let mut ser = AsmSerializer::new(self.script, &mut self.program.labels);
-        let code = self.script.block(block_id).code().expect("Expected a code block");
-        for command in &code.commands {
-            command.serialize(&mut ser)?;
-        }
-        let serialized = ser.finish();
-
-        self.queue.extend_from_slice(&serialized.refs);
-        block.content = Some(BlockContent::Code(serialized.into_code()));
-
-        // If execution can flow directly out of this block into another one, it MUST be written next
-        if (code.commands.is_empty() || !code.commands.last().unwrap().is_goto())
-            && let Some(Pointer::Block(next)) = code.next_block
-        {
-            assert!(next.get(&self.program.blocks).is_empty());
-            self.add_code(next)?;
-        }
-        Ok(())
-    }
-
-    /// Sorts blocks by offset according to `layout`.
-    fn sort_blocks(&mut self, layout: &ScriptLayout) {
-        if self.program.blocks.is_empty() {
-            return;
-        }
-
-        let mut src_offsets = BlockOffsetMap::new(self.script.len());
-        for loc in layout.blocks_by_offset() {
-            src_offsets.insert(loc.id, loc.offset);
-        }
-
         for (i, block) in self.program.blocks.iter_mut().enumerate() {
-            if let Some(offset) = src_offsets.try_get(BlockId::new(i)) {
-                block.offset = offset;
+            if block.is_code()
+                && block.flags.contains(BlockFlags::SUBROUTINE)
+                && !block.flags.contains(BlockFlags::ENTRY_POINT)
+            {
+                let id = BlockId::new(i);
+                let offset =
+                    self.script.block(id).offset.map(|o| o as usize).unwrap_or_else(|| id.index());
+                let name = format!("sub_{offset:05x}");
+                match self.program.labels.find_block(id).first() {
+                    Some(&label) => self.program.labels.rename(label, name)?,
+                    None => self.program.labels.insert_new(name, id, Span::EMPTY)?,
+                };
             }
         }
-
-        let mut order = (0..self.program.blocks.len()).map(BlockId::new).collect::<Vec<_>>();
-        order.sort_by_key(|&id| id.get(&self.program.blocks).offset);
-        self.program.first_block = Some(order[0]);
-        for pair in order.windows(2) {
-            pair[0].get_mut(&mut self.program.blocks).next = Some(pair[1]);
-        }
+        Ok(self.program)
     }
 }
 
@@ -745,7 +627,7 @@ pub fn disassemble_globals(globals: &Libs) -> Result<Program> {
     for (i, &block) in globals.entry_points.iter().enumerate() {
         builder.add_entry_point(EntryPoint::Lib(i as i16), block)?;
     }
-    Ok(builder.finish())
+    builder.finish()
 }
 
 /// Disassembles the script for a `stage` named `name` into a `Program`.
@@ -754,7 +636,7 @@ pub fn disassemble_stage(stage: &Stage, name: &str) -> Result<Program> {
     for (event, block) in stage.events() {
         builder.add_entry_point(EntryPoint::Event(event), block)?;
     }
-    Ok(builder.finish())
+    builder.finish()
 }
 
 /// Writes `program` as assembly program text to `writer`.

@@ -9,13 +9,12 @@ use anyhow::{Result, bail};
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
 use serde_json::ser::Serializer;
-use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Write};
 use std::num::NonZeroI32;
 use std::path::Path;
 use unplug::data::{Item, Object, ObjectFlags, Resource, Stage as StageId};
-use unplug::event::{BlockId, Command, Expr, Pointer, Script};
+use unplug::event::{BlockId, Command, Expr, Script};
 use unplug::stage::{ObjectPlacement, Stage};
 
 /// Maximum JSON indentation
@@ -280,36 +279,20 @@ pub fn command_export_all(ctx: Context, args: ExportAllArgs) -> Result<()> {
 }
 
 /// Patches an item script to change the item ID and returns true if a patch was made.
-fn patch_item_script(
-    script: &mut Script,
-    entry_point: BlockId,
-    item: Item,
-    visited: &mut HashSet<BlockId>,
-) -> bool {
-    if !visited.insert(entry_point) {
-        return false;
-    }
-
-    // Recursively scan for any calls to the "collect item" function and patch the item argument
-    let code = script.block_mut(entry_point).code_mut().unwrap();
-    let mut success = false;
-    for i in 1..code.commands.len() {
-        if code.commands[i] == Command::Lib(LIB_COLLECT_ITEM)
-            && let Command::SetSp(_) = code.commands[i - 1]
-        {
-            code.commands[i - 1] = Command::SetSp(Expr::Imm16(item.into()).into());
-            success = true;
+fn patch_item_script(script: &mut Script, entry_point: BlockId, item: Item) -> bool {
+    let mut changed = false;
+    for id in script.reverse_postorder(entry_point) {
+        let code = script.block_contents_mut(id).commands_mut().unwrap();
+        for i in 1..code.len() {
+            if code[i] == Command::Lib(LIB_COLLECT_ITEM)
+                && let Command::SetSp(_) = code[i - 1]
+            {
+                code[i - 1] = Command::SetSp(Expr::Imm16(item.into()).into());
+                changed = true;
+            }
         }
     }
-
-    let (next_block, else_block) = (code.next_block, code.else_block);
-    if let Some(Pointer::Block(next_block)) = next_block {
-        success = patch_item_script(script, next_block, item, visited) || success;
-    }
-    if let Some(Pointer::Block(else_block)) = else_block {
-        success = patch_item_script(script, else_block, item, visited) || success;
-    }
-    success
+    changed
 }
 
 /// Compares object tables and autopatches scripts to match changes.
@@ -326,7 +309,7 @@ fn patch_scripts(
             _ => continue,
         };
         if new_item != old_item {
-            if patch_item_script(script, obj_script, new_item, &mut HashSet::new()) {
+            if patch_item_script(script, obj_script, new_item) {
                 info!("Patched item script for object {} ({:?})", i, new.id);
             } else {
                 warn!(
@@ -410,30 +393,20 @@ pub fn command_import_all(ctx: Context, args: ImportAllArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unplug::event::BlockContents;
     use unplug::event::command::IfArgs;
-    use unplug::event::{Block, CodeBlock};
 
     #[test]
     fn test_patch_item_script_basic() {
-        let blocks = vec![Block::Code(CodeBlock {
-            commands: vec![
-                Command::PushBp,
-                Command::SetSp(Expr::Imm16(Item::DogBone.into()).into()),
-                Command::Lib(77),
-                Command::PopBp,
-                Command::Return,
-            ],
-            next_block: None,
-            else_block: None,
-        })];
+        let mut script = Script::with_block_contents(vec![BlockContents::Code(vec![
+            Command::PushBp,
+            Command::SetSp(Expr::Imm16(Item::DogBone.into()).into()),
+            Command::Lib(77),
+            Command::PopBp,
+            Command::Return,
+        ])]);
 
-        let mut script = Script::with_blocks(blocks);
-        assert!(patch_item_script(
-            &mut script,
-            BlockId::new(0),
-            Item::Wastepaper,
-            &mut HashSet::new()
-        ));
+        assert!(patch_item_script(&mut script, BlockId::new(0), Item::Wastepaper,));
 
         let expected = vec![
             Command::PushBp,
@@ -442,8 +415,8 @@ mod tests {
             Command::PopBp,
             Command::Return,
         ];
-        let block = script.block(BlockId::new(0)).code().unwrap();
-        assert_eq!(block.commands, expected);
+        let commands = script.block(BlockId::new(0)).commands().unwrap();
+        assert_eq!(commands, &expected);
     }
 
     #[test]
@@ -453,72 +426,43 @@ mod tests {
         // 2. The patcher can handle loops in a script
         let blocks = vec![
             // 0
-            Block::Code(CodeBlock {
-                commands: vec![Command::While(Box::from(IfArgs {
-                    condition: Expr::Imm16(1),
-                    else_target: BlockId::new(5).into(),
-                }))],
-                next_block: Some(BlockId::new(1).into()),
-                else_block: Some(BlockId::new(5).into()),
-            }),
+            BlockContents::Code(vec![Command::While(Box::from(IfArgs {
+                condition: Expr::Imm16(1),
+                else_target: BlockId::new(5).into(),
+            }))]),
             // 1
-            Block::Code(CodeBlock {
-                commands: vec![Command::If(Box::from(IfArgs {
-                    condition: Expr::Imm16(1),
-                    else_target: BlockId::new(3).into(),
-                }))],
-                next_block: Some(BlockId::new(2).into()),
-                else_block: Some(BlockId::new(3).into()),
-            }),
+            BlockContents::Code(vec![Command::If(Box::from(IfArgs {
+                condition: Expr::Imm16(1),
+                else_target: BlockId::new(3).into(),
+            }))]),
             // 2
-            Block::Code(CodeBlock {
-                commands: vec![
-                    Command::PushBp,
-                    Command::SetSp(Expr::Imm16(Item::DogBone.into()).into()),
-                    Command::Lib(77),
-                    Command::PopBp,
-                    Command::EndIf(BlockId::new(4).into()),
-                ],
-                next_block: Some(BlockId::new(4).into()),
-                else_block: None,
-            }),
+            BlockContents::Code(vec![
+                Command::PushBp,
+                Command::SetSp(Expr::Imm16(Item::DogBone.into()).into()),
+                Command::Lib(77),
+                Command::PopBp,
+                Command::EndIf(BlockId::new(4).into()),
+            ]),
             // 3
-            Block::Code(CodeBlock {
-                commands: vec![
-                    Command::PushBp,
-                    Command::SetSp(Expr::Imm16(Item::DogBone.into()).into()),
-                    Command::Lib(77),
-                    Command::PopBp,
-                ],
-                next_block: Some(BlockId::new(4).into()),
-                else_block: None,
-            }),
+            BlockContents::Code(vec![
+                Command::PushBp,
+                Command::SetSp(Expr::Imm16(Item::DogBone.into()).into()),
+                Command::Lib(77),
+                Command::PopBp,
+            ]),
             // 4
-            Block::Code(CodeBlock {
-                commands: vec![Command::Goto(BlockId::new(0).into())],
-                next_block: Some(BlockId::new(0).into()),
-                else_block: None,
-            }),
+            BlockContents::Code(vec![Command::Goto(BlockId::new(0).into())]),
             // 5
-            Block::Code(CodeBlock {
-                commands: vec![Command::Return],
-                next_block: None,
-                else_block: None,
-            }),
+            BlockContents::Code(vec![Command::Return]),
         ];
 
-        let mut script = Script::with_blocks(blocks.clone());
-        assert!(patch_item_script(
-            &mut script,
-            BlockId::new(0),
-            Item::Wastepaper,
-            &mut HashSet::new()
-        ));
+        let mut script = Script::with_block_contents(blocks.clone());
+        assert!(patch_item_script(&mut script, BlockId::new(0), Item::Wastepaper,));
 
-        assert_eq!(*script.block(BlockId::new(0)), blocks[0]);
-        assert_eq!(*script.block(BlockId::new(1)), blocks[1]);
-        assert_eq!(*script.block(BlockId::new(4)), blocks[4]);
-        assert_eq!(*script.block(BlockId::new(5)), blocks[5]);
+        assert_eq!(script.block(BlockId::new(0)).contents, blocks[0]);
+        assert_eq!(script.block(BlockId::new(1)).contents, blocks[1]);
+        assert_eq!(script.block(BlockId::new(4)).contents, blocks[4]);
+        assert_eq!(script.block(BlockId::new(5)).contents, blocks[5]);
 
         let expected2 = vec![
             Command::PushBp,
@@ -527,8 +471,8 @@ mod tests {
             Command::PopBp,
             Command::EndIf(BlockId::new(4).into()),
         ];
-        let block2 = script.block(BlockId::new(2)).code().unwrap();
-        assert_eq!(block2.commands, expected2);
+        let commands2 = script.block(BlockId::new(2)).commands().unwrap();
+        assert_eq!(commands2, &expected2);
 
         let expected3 = vec![
             Command::PushBp,
@@ -536,26 +480,15 @@ mod tests {
             Command::Lib(77),
             Command::PopBp,
         ];
-        let block3 = script.block(BlockId::new(3)).code().unwrap();
-        assert_eq!(block3.commands, expected3);
+        let commands3 = script.block(BlockId::new(3)).commands().unwrap();
+        assert_eq!(commands3, &expected3);
     }
 
     #[test]
     fn test_patch_item_script_nonstandard() {
-        let blocks = vec![Block::Code(CodeBlock {
-            commands: vec![Command::Return],
-            next_block: None,
-            else_block: None,
-        })];
-
-        let mut script = Script::with_blocks(blocks.clone());
-        assert!(!patch_item_script(
-            &mut script,
-            BlockId::new(0),
-            Item::Wastepaper,
-            &mut HashSet::new()
-        ));
-
-        assert_eq!(*script.block(BlockId::new(0)), blocks[0]);
+        let blocks = vec![BlockContents::Code(vec![Command::Return])];
+        let mut script = Script::with_block_contents(blocks.clone());
+        assert!(!patch_item_script(&mut script, BlockId::new(0), Item::Wastepaper,));
+        assert_eq!(script.block(BlockId::new(0)).contents, blocks[0]);
     }
 }

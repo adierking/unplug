@@ -46,7 +46,7 @@ fn test_read_and_write_shop() -> Result<()> {
     let rebuilt_slots = rebuilt_shop.slots();
     assert_eq!(original_slots.len(), rebuilt_slots.len());
     for (i, (actual, expected)) in rebuilt_slots.iter().zip(original_slots).enumerate() {
-        assert_eq!(actual, expected, "slot {}", i);
+        assert_eq!(expected, actual, "slot {}", i);
     }
     Ok(())
 }

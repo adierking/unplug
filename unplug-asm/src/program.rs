@@ -365,8 +365,6 @@ pub enum BlockContent {
 /// A block of instructions corresponding to a script block.
 #[derive(Debug, Default, Clone)]
 pub struct Block {
-    /// The offset of the block in the original file (if known).
-    pub offset: u32,
     /// Flags describing block properties.
     pub flags: BlockFlags,
     /// The block's content.

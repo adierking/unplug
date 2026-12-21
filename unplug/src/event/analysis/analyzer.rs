@@ -1,13 +1,11 @@
 use super::Result;
 use super::block::{BlockInfo, BlockInfoMap};
 use super::state::LiveState;
-use super::subroutine::{
-    SubroutineEffects, SubroutineEffectsMap, SubroutineInfo, SubroutineInfoMap,
-};
+use super::subroutine::{SubroutineEffects, SubroutineInfo, SubroutineInfoMap};
 use super::value::{DefId, Definition, DefinitionMap, Label, Value, ValueKind};
 use crate::event::{Block, BlockId, Pointer};
 use arrayvec::ArrayVec;
-use std::collections::{HashSet, VecDeque, hash_map};
+use std::collections::{HashMap, HashSet, VecDeque, hash_map};
 use tracing::debug;
 
 /// Helper function to enqueue a block onto a workqueue only if it is not present.
@@ -17,20 +15,43 @@ fn enqueue_block(queue: &mut VecDeque<BlockId>, id: BlockId) {
     }
 }
 
+#[derive(Debug, Clone)]
+/// A completed script analysis.
+pub struct Analysis {
+    libs: Vec<Option<BlockId>>,
+    subroutines: HashMap<BlockId, SubroutineEffects>,
+}
+
+impl Analysis {
+    pub fn subroutine(&self, id: BlockId) -> Option<&SubroutineEffects> {
+        self.subroutines.get(&id)
+    }
+
+    pub fn iter_subroutines(&self) -> impl Iterator<Item = (BlockId, &SubroutineEffects)> {
+        self.subroutines.iter().map(|(b, s)| (*b, s))
+    }
+
+    pub fn lib(&self, index: usize) -> Option<BlockId> {
+        self.libs.get(index).copied().unwrap_or_default()
+    }
+}
+
 /// Analyzes the data flow in a script.
 #[derive(Clone)]
-pub struct ScriptAnalyzer {
+pub struct ScriptAnalyzer<'g> {
     /// The definition allocator.
     defs: DefinitionMap,
     /// Information about each analyzed block.
     blocks: BlockInfoMap,
     /// Information about each analyzed subroutine.
     subs: SubroutineInfoMap,
-    /// Information about each available library subroutine.
-    libs: Vec<SubroutineEffects>,
+    /// Marked library functions.
+    libs: Vec<Option<BlockId>>,
+    /// An analysis for the globals script, if any.
+    globals: Option<&'g Analysis>,
 }
 
-impl ScriptAnalyzer {
+impl<'g> ScriptAnalyzer<'g> {
     /// Constructs a new `ScriptAnalyzer`.
     pub fn new() -> Self {
         Self {
@@ -38,24 +59,27 @@ impl ScriptAnalyzer {
             blocks: BlockInfoMap::new(),
             subs: SubroutineInfoMap::new(),
             libs: vec![],
+            globals: None,
         }
     }
 
-    /// Constructs a new `ScriptAnalyzer` with library subroutine info.
-    pub fn with_libs(lib_effects: &SubroutineEffectsMap, libs: &[BlockId]) -> Self {
-        let mut result = Self::new();
-        for &lib in libs {
-            result.libs.push(match lib_effects.get(&lib) {
-                Some(effects) => effects.clone(),
-                None => panic!("Missing subroutine info for library subroutine at {:?}", lib),
-            });
+    /// Constructs a new `ScriptAnalyzer` with a globals script analysis.
+    pub fn with_globals(globals: &'g Analysis) -> Self {
+        Self {
+            defs: DefinitionMap::with_key(),
+            blocks: BlockInfoMap::new(),
+            subs: SubroutineInfoMap::new(),
+            libs: vec![],
+            globals: Some(globals),
         }
-        result
     }
 
-    /// Consumes this `ScriptAnalyzer`, returning only the side effects for each subroutine.
-    pub fn into_subroutine_effects(self) -> SubroutineEffectsMap {
-        self.subs.into_iter().map(|(id, sub)| (id, sub.effects)).collect()
+    /// Consumes this `ScriptAnalyzer` and returns a finished analysis.
+    pub fn finish(self) -> Analysis {
+        Analysis {
+            libs: self.libs,
+            subroutines: self.subs.into_iter().map(|(id, sub)| (id, sub.effects)).collect(),
+        }
     }
 
     /// Gets the `SubroutineInfo` corresponding to an entry point, if any.
@@ -91,15 +115,29 @@ impl ScriptAnalyzer {
         );
     }
 
-    /// Analyzes the subroutine starting at `entry_point`.
-    pub fn analyze_subroutine(&mut self, blocks: &[Block], entry_point: BlockId) -> Result<()> {
-        match self.subs.entry(entry_point) {
+    /// Analyzes the library subroutine `index` starting at `start`.
+    pub fn analyze_lib_subroutine(
+        &mut self,
+        blocks: &[Block],
+        index: usize,
+        start: BlockId,
+    ) -> Result<()> {
+        if index >= self.libs.len() {
+            self.libs.resize(index + 1, None);
+        }
+        self.libs[index] = Some(start);
+        self.analyze_subroutine(blocks, start)
+    }
+
+    /// Analyzes the subroutine starting at `start`.
+    pub fn analyze_subroutine(&mut self, blocks: &[Block], start: BlockId) -> Result<()> {
+        match self.subs.entry(start) {
             hash_map::Entry::Occupied(_) => return Ok(()),
             hash_map::Entry::Vacant(vacant) => {
-                vacant.insert(SubroutineInfo::new(entry_point));
+                vacant.insert(SubroutineInfo::new(start));
             }
         }
-        let mut sub_info = SubroutineInfo::from_blocks(blocks, entry_point);
+        let mut sub_info = SubroutineInfo::from_blocks(blocks, start);
         self.analyze_dependencies(blocks, &sub_info)?;
         self.analyze_blocks(blocks, &sub_info)?;
         self.calc_edges(blocks, &sub_info);
@@ -107,7 +145,7 @@ impl ScriptAnalyzer {
         self.propagate_definitions(&sub_info);
         self.analyze_references(&mut sub_info);
         self.collect_outputs(&mut sub_info);
-        self.subs.insert(entry_point, sub_info);
+        self.subs.insert(start, sub_info);
         Ok(())
     }
 
@@ -153,10 +191,13 @@ impl ScriptAnalyzer {
             if self.blocks.get(id).is_some() {
                 continue;
             }
-            let code = id.get(blocks).code().unwrap();
-            let mut state = LiveState::new();
-            for cmd in &code.commands {
-                state.analyze_command(cmd, &self.subs, &self.libs)?;
+            let commands = id.get(blocks).commands().expect("expected a code block");
+            let mut state = match self.globals {
+                Some(globals) => LiveState::with_globals(globals),
+                None => LiveState::new(),
+            };
+            for cmd in commands {
+                state.analyze_command(cmd, &self.subs)?;
             }
             self.blocks.insert(state.into_block(id, &mut self.defs));
         }
@@ -166,12 +207,12 @@ impl ScriptAnalyzer {
     /// Scans `sub`'s block hierarchy and fills in each block's `successors` and `predecessors`.
     fn calc_edges(&mut self, blocks: &[Block], sub: &SubroutineInfo) {
         for &id in &sub.postorder {
-            let code = id.get(blocks).code().unwrap();
+            let block = id.get(blocks);
             let mut successors = ArrayVec::new();
-            if let Some(Pointer::Block(next_id)) = code.next_block {
+            if let Some(Pointer::Block(next_id)) = block.logical_next() {
                 self.blocks[next_id].predecessors.push(id);
                 successors.push(next_id);
-                if let Some(Pointer::Block(else_id)) = code.else_block {
+                if let Some(Pointer::Block(else_id)) = block.logical_else() {
                     self.blocks[else_id].predecessors.push(id);
                     successors.push(else_id);
                 }
@@ -383,7 +424,7 @@ impl ScriptAnalyzer {
     }
 }
 
-impl Default for ScriptAnalyzer {
+impl Default for ScriptAnalyzer<'_> {
     fn default() -> Self {
         Self::new()
     }
@@ -393,7 +434,7 @@ impl Default for ScriptAnalyzer {
 mod tests {
     use super::super::value::ArrayKind;
     use super::*;
-    use crate::event::CodeBlock;
+    use crate::event::BlockContents;
     use crate::event::command::{AttachArgs, Command, IfArgs, SetArgs};
     use crate::event::expr::{ArrayElementExpr, BinaryOp, Expr, SetExpr};
 
@@ -403,49 +444,55 @@ mod tests {
         let offset2 = Pointer::Offset(2345);
         let blocks: &[Block] = &[
             /* 0 */
-            Block::Code(CodeBlock {
-                commands: vec![
+            Block {
+                next: Some(1.into()),
+                prev: None,
+                offset: None,
+                contents: BlockContents::Code(vec![
                     Command::PushBp,
                     Command::SetSp(Expr::AddressOf(offset1).into()),
                     Command::SetSp(Expr::Random(Expr::Imm32(1).into()).into()),
                     Command::Run(BlockId::new(1).into()),
                     Command::PopBp,
                     Command::Return,
-                ],
-                next_block: None,
-                else_block: None,
-            }),
+                ]),
+            },
             /* 1 */
-            Block::Code(CodeBlock {
-                commands: vec![
+            Block {
+                next: Some(2.into()),
+                prev: Some(0.into()),
+                offset: None,
+                contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::from_var(0), Expr::Stack(0)).into(),
                     SetArgs::new(SetExpr::from_var(1), Expr::from_var(0)).into(),
                     Command::If(Box::new(IfArgs {
                         condition: Expr::Stack(1),
                         else_target: BlockId::new(3).into(),
                     })),
-                ],
-                next_block: Some(BlockId::new(2).into()),
-                else_block: Some(BlockId::new(3).into()),
-            }),
+                ]),
+            },
             /* 2 */
-            Block::Code(CodeBlock {
-                commands: vec![SetArgs::new(SetExpr::from_var(1), Expr::AddressOf(offset2)).into()],
-                next_block: Some(BlockId::new(3).into()),
-                else_block: None,
-            }),
+            Block {
+                next: Some(3.into()),
+                prev: Some(1.into()),
+                offset: None,
+                contents: BlockContents::Code(vec![
+                    SetArgs::new(SetExpr::from_var(1), Expr::AddressOf(offset2)).into(),
+                ]),
+            },
             /* 3 */
-            Block::Code(CodeBlock {
-                commands: vec![
+            Block {
+                next: None,
+                prev: Some(2.into()),
+                offset: None,
+                contents: BlockContents::Code(vec![
                     Command::Attach(Box::new(AttachArgs {
                         obj: Expr::Imm32(20000),
                         event: Expr::from_var(1),
                     })),
                     Command::Return,
-                ],
-                next_block: None,
-                else_block: None,
-            }),
+                ]),
+            },
         ];
 
         let mut analyzer = ScriptAnalyzer::new();
@@ -464,8 +511,11 @@ mod tests {
         let offset3 = Pointer::Offset(3456);
         let blocks: &[Block] = &[
             /* 0 */
-            Block::Code(CodeBlock {
-                commands: vec![
+            Block {
+                next: Some(1.into()),
+                prev: None,
+                offset: None,
+                contents: BlockContents::Code(vec![
                     Command::PushBp,
                     Command::SetSp(Expr::AddressOf(offset1).into()),
                     Command::SetSp(Expr::Random(Expr::Imm32(1).into()).into()),
@@ -477,38 +527,41 @@ mod tests {
                         event: Expr::Result1,
                     })),
                     Command::Return,
-                ],
-                next_block: None,
-                else_block: None,
-            }),
+                ]),
+            },
             /* 1 */
-            Block::Code(CodeBlock {
-                commands: vec![
+            Block {
+                next: Some(2.into()),
+                prev: Some(0.into()),
+                offset: None,
+                contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::from_var(0), Expr::Stack(0)).into(),
                     SetArgs::new(SetExpr::from_var(1), Expr::from_var(0)).into(),
                     Command::If(Box::new(IfArgs {
                         condition: Expr::Stack(1),
                         else_target: BlockId::new(3).into(),
                     })),
-                ],
-                next_block: Some(BlockId::new(2).into()),
-                else_block: Some(BlockId::new(3).into()),
-            }),
+                ]),
+            },
             /* 2 */
-            Block::Code(CodeBlock {
-                commands: vec![SetArgs::new(SetExpr::from_var(1), Expr::AddressOf(offset2)).into()],
-                next_block: Some(BlockId::new(3).into()),
-                else_block: None,
-            }),
+            Block {
+                next: Some(3.into()),
+                prev: Some(1.into()),
+                offset: None,
+                contents: BlockContents::Code(vec![
+                    SetArgs::new(SetExpr::from_var(1), Expr::AddressOf(offset2)).into(),
+                ]),
+            },
             /* 3 */
-            Block::Code(CodeBlock {
-                commands: vec![
+            Block {
+                next: None,
+                prev: Some(2.into()),
+                offset: None,
+                contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::Result1, Expr::from_var(1)).into(),
                     Command::Return,
-                ],
-                next_block: None,
-                else_block: None,
-            }),
+                ]),
+            },
         ];
 
         let mut analyzer = ScriptAnalyzer::new();
@@ -528,49 +581,58 @@ mod tests {
 
         let lib_blocks: &[Block] = &[
             /* 0 */
-            Block::Code(CodeBlock {
-                commands: vec![
+            Block {
+                next: Some(1.into()),
+                prev: None,
+                offset: None,
+                contents: BlockContents::Code(vec![
                     Command::Attach(Box::new(AttachArgs {
                         obj: Expr::Imm32(0),
                         event: Expr::Stack(0),
                     })),
                     Command::Return,
-                ],
-                next_block: None,
-                else_block: None,
-            }),
+                ]),
+            },
             /* 1 */
-            Block::Code(CodeBlock {
-                commands: vec![
+            Block {
+                next: Some(2.into()),
+                prev: Some(0.into()),
+                offset: None,
+                contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::from_var(0), Expr::Stack(0)).into(),
                     SetArgs::new(SetExpr::from_var(1), Expr::from_var(0)).into(),
                     Command::If(Box::new(IfArgs {
                         condition: Expr::Stack(1),
                         else_target: BlockId::new(3).into(),
                     })),
-                ],
-                next_block: Some(BlockId::new(2).into()),
-                else_block: Some(BlockId::new(3).into()),
-            }),
+                ]),
+            },
             /* 2 */
-            Block::Code(CodeBlock {
-                commands: vec![SetArgs::new(SetExpr::from_var(1), Expr::AddressOf(offset3)).into()],
-                next_block: Some(BlockId::new(3).into()),
-                else_block: None,
-            }),
+            Block {
+                next: Some(3.into()),
+                prev: Some(1.into()),
+                offset: None,
+                contents: BlockContents::Code(vec![
+                    SetArgs::new(SetExpr::from_var(1), Expr::AddressOf(offset3)).into(),
+                ]),
+            },
             /* 3 */
-            Block::Code(CodeBlock {
-                commands: vec![
+            Block {
+                next: None,
+                prev: Some(2.into()),
+                offset: None,
+                contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::Result1, Expr::from_var(1)).into(),
                     Command::Return,
-                ],
-                next_block: None,
-                else_block: None,
-            }),
+                ]),
+            },
         ];
 
-        let script_blocks: &[Block] = &[Block::Code(CodeBlock {
-            commands: vec![
+        let script_blocks: &[Block] = &[Block {
+            next: None,
+            prev: None,
+            offset: None,
+            contents: BlockContents::Code(vec![
                 Command::PushBp,
                 Command::SetSp(Expr::AddressOf(offset1).into()),
                 Command::Lib(0),
@@ -584,18 +646,14 @@ mod tests {
                     event: Expr::Result1,
                 })),
                 Command::Return,
-            ],
-            next_block: None,
-            else_block: None,
-        })];
+            ]),
+        }];
 
         let mut lib_analyzer = ScriptAnalyzer::new();
-        lib_analyzer.analyze_subroutine(lib_blocks, BlockId::new(0)).unwrap();
-        lib_analyzer.analyze_subroutine(lib_blocks, BlockId::new(1)).unwrap();
-        let lib_effects = lib_analyzer.into_subroutine_effects();
-
-        let mut analyzer =
-            ScriptAnalyzer::with_libs(&lib_effects, &[BlockId::new(0), BlockId::new(1)]);
+        lib_analyzer.analyze_lib_subroutine(lib_blocks, 0, BlockId::new(0)).unwrap();
+        lib_analyzer.analyze_lib_subroutine(lib_blocks, 1, BlockId::new(1)).unwrap();
+        let lib_analysis = lib_analyzer.finish();
+        let mut analyzer = ScriptAnalyzer::with_globals(&lib_analysis);
         analyzer.analyze_subroutine(script_blocks, BlockId::new(0)).unwrap();
         let sub = analyzer.subroutine(BlockId::new(0)).unwrap();
 
@@ -608,38 +666,34 @@ mod tests {
     fn test_pointer_array() {
         let offset = Pointer::Offset(1234);
 
-        let blocks: &[Block] = &[Block::Code(CodeBlock {
-            commands: vec![
-                SetArgs::new(
-                    SetExpr::from_var(0),
-                    Expr::ArrayElement(Box::new(ArrayElementExpr {
-                        element_type: Expr::Imm32(-4),
-                        index: Expr::Stack(0),
-                        address: Expr::AddressOf(offset),
-                    })),
-                )
-                .into(),
-                SetArgs::new(
-                    SetExpr::from_var(0),
-                    Expr::Add(Box::new(BinaryOp {
-                        lhs: Expr::from_var(0),
-                        rhs: Expr::AddressOf(Pointer::Offset(0)),
-                    })),
-                )
-                .into(),
-                SetArgs::new(
-                    SetExpr::from_var(0),
-                    Expr::ArrayElement(Box::new(ArrayElementExpr {
-                        element_type: Expr::Imm32(-4),
-                        index: Expr::Stack(1),
-                        address: Expr::from_var(0),
-                    })),
-                )
-                .into(),
-            ],
-            next_block: None,
-            else_block: None,
-        })];
+        let blocks: &[Block] = &[Block::with_commands(vec![
+            SetArgs::new(
+                SetExpr::from_var(0),
+                Expr::ArrayElement(Box::new(ArrayElementExpr {
+                    element_type: Expr::Imm32(-4),
+                    index: Expr::Stack(0),
+                    address: Expr::AddressOf(offset),
+                })),
+            )
+            .into(),
+            SetArgs::new(
+                SetExpr::from_var(0),
+                Expr::Add(Box::new(BinaryOp {
+                    lhs: Expr::from_var(0),
+                    rhs: Expr::AddressOf(Pointer::Offset(0)),
+                })),
+            )
+            .into(),
+            SetArgs::new(
+                SetExpr::from_var(0),
+                Expr::ArrayElement(Box::new(ArrayElementExpr {
+                    element_type: Expr::Imm32(-4),
+                    index: Expr::Stack(1),
+                    address: Expr::from_var(0),
+                })),
+            )
+            .into(),
+        ])];
 
         let mut analyzer = ScriptAnalyzer::new();
         analyzer.analyze_subroutine(blocks, BlockId::new(0)).unwrap();
@@ -656,13 +710,9 @@ mod tests {
     fn test_set_pad7() {
         let offset = Pointer::Offset(1234);
 
-        let blocks: &[Block] = &[Block::Code(CodeBlock {
-            commands: vec![
-                SetArgs::new(SetExpr::Pad(Expr::Imm32(7)), Expr::AddressOf(offset)).into(),
-            ],
-            next_block: None,
-            else_block: None,
-        })];
+        let blocks: &[Block] = &[Block::with_commands(vec![
+            SetArgs::new(SetExpr::Pad(Expr::Imm32(7)), Expr::AddressOf(offset)).into(),
+        ])];
 
         let mut analyzer = ScriptAnalyzer::new();
         analyzer.analyze_subroutine(blocks, BlockId::new(0)).unwrap();

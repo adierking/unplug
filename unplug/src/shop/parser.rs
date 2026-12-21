@@ -195,9 +195,9 @@ impl<'s> ShopParser<'s> {
         self.slots
     }
 
-    /// Parses `block`, building requirements from `condition`.
-    fn parse_block(&mut self, block: BlockId, condition: &Option<Expr>) {
-        if !self.visited.insert(block) {
+    /// Parses the block at `block_id`, building requirements from `condition`.
+    fn parse_block(&mut self, block_id: BlockId, condition: &Option<Expr>) {
+        if !self.visited.insert(block_id) {
             return;
         }
 
@@ -205,12 +205,13 @@ impl<'s> ShopParser<'s> {
         // this block to execute. We run through the block and evaluate the set() commands in it to
         // build up the state of the shop vars under this condition. Then we propagate that state to
         // the slots and add the requirements for this condition to be true.
-        let code = self.script.block(block).code().unwrap();
-        let next_block = code.next_block.map(|ptr| ptr.block().unwrap());
-        let else_block = code.else_block.map(|ptr| ptr.block().unwrap());
+        let block = self.script.block(block_id);
+        let next_block = block.logical_next().map(|ptr| self.script.block_at_pointer(ptr).unwrap());
+        let else_block = block.logical_else().map(|ptr| self.script.block_at_pointer(ptr).unwrap());
         let (mut next_condition, mut else_condition) = (None, None);
         let mut vars = VarTable::new();
-        for command in &code.commands {
+        let commands = block.commands().expect("expected a code block");
+        for command in commands {
             match command {
                 // if() statements give us the conditions for the next and else blocks. If a block
                 // does not end in an if(), the current condition is not propagated to the next
@@ -340,7 +341,7 @@ impl<'s> ShopParser<'s> {
 mod tests {
     use super::*;
     use crate::event::command::IfArgs;
-    use crate::event::{Block, CodeBlock, Pointer};
+    use crate::event::{BlockContents, Pointer};
 
     /// Convenience macro for initializing HashSets
     macro_rules! set {
@@ -471,116 +472,75 @@ mod tests {
     #[test]
     #[allow(clippy::identity_op)]
     fn test_parse_shop() {
-        let blocks = vec![
+        let script = Script::with_block_contents(vec![
             // 0
-            Block::Code(CodeBlock {
-                commands: vec![
-                    // item = HotRot
-                    set(SHOP_ITEM_FIRST + 0, Item::HotRod.into()),
-                    // count = 1
-                    set(SHOP_COUNT_FIRST + 0, 1),
-                    // item = -1
-                    set(SHOP_ITEM_FIRST + 1, -1),
-                    // count = 0
-                    set(SHOP_COUNT_FIRST + 1, 0),
-                ],
-                next_block: Some(Pointer::Block(BlockId::new(1))),
-                else_block: None,
-            }),
+            BlockContents::Code(vec![
+                // item = HotRot
+                set(SHOP_ITEM_FIRST + 0, Item::HotRod.into()),
+                // count = 1
+                set(SHOP_COUNT_FIRST + 0, 1),
+                // item = -1
+                set(SHOP_ITEM_FIRST + 1, -1),
+                // count = 0
+                set(SHOP_COUNT_FIRST + 1, 0),
+            ]),
             // 1
-            Block::Code(CodeBlock {
-                commands: vec![
-                    // var[0] = 10 - item[BlueFlowerSeed]
-                    set_expr(0, expr![10 - item[Item::BlueFlowerSeed]]),
-                    // if (var[0] < 0)
-                    if_(expr![var[0] < 0], 3),
-                ],
-                next_block: Some(Pointer::Block(BlockId::new(2))),
-                else_block: Some(Pointer::Block(BlockId::new(3))),
-            }),
+            BlockContents::Code(vec![
+                // var[0] = 10 - item[BlueFlowerSeed]
+                set_expr(0, expr![10 - item[Item::BlueFlowerSeed]]),
+                // if (var[0] < 0)
+                if_(expr![var[0] < 0], 3),
+            ]),
             // 2
-            Block::Code(CodeBlock {
-                commands: vec![
-                    // vars[0] = 0
-                    set(0, 0),
-                ],
-                next_block: Some(Pointer::Block(BlockId::new(3))),
-                else_block: None,
-            }),
+            BlockContents::Code(vec![
+                // vars[0] = 0
+                set(0, 0),
+            ]),
             // 3
-            Block::Code(CodeBlock {
-                commands: vec![
-                    // item = BlueFlowerSeed
-                    set(SHOP_ITEM_FIRST + 2, Item::BlueFlowerSeed.into()),
-                    // count = vars[0]
-                    set_expr(SHOP_COUNT_FIRST + 2, expr![var[0]]),
-                ],
-                next_block: Some(Pointer::Block(BlockId::new(4))),
-                else_block: None,
-            }),
+            BlockContents::Code(vec![
+                // item = BlueFlowerSeed
+                set(SHOP_ITEM_FIRST + 2, Item::BlueFlowerSeed.into()),
+                // count = vars[0]
+                set_expr(SHOP_COUNT_FIRST + 2, expr![var[0]]),
+            ]),
             // 4
-            Block::Code(CodeBlock {
-                commands: vec![
-                    // if atc[Toothbrush] == 0 && flag[123]
-                    if_(expr![(atc[Atc::Toothbrush] == 0) && flag[123]], 6),
-                ],
-                next_block: Some(Pointer::Block(BlockId::new(5))),
-                else_block: Some(Pointer::Block(BlockId::new(6))),
-            }),
+            BlockContents::Code(vec![
+                // if atc[Toothbrush] == 0 && flag[123]
+                if_(expr![(atc[Atc::Toothbrush] == 0) && flag[123]], 6),
+            ]),
             // 5
-            Block::Code(CodeBlock {
-                commands: vec![
-                    // item = Toothbrush
-                    set(SHOP_ITEM_FIRST + 3, Item::Toothbrush.into()),
-                    // count = 1
-                    set(SHOP_COUNT_FIRST + 3, 1),
-                    Command::EndIf(Pointer::Block(BlockId::new(9))),
-                ],
-                next_block: Some(Pointer::Block(BlockId::new(9))),
-                else_block: None,
-            }),
+            BlockContents::Code(vec![
+                // item = Toothbrush
+                set(SHOP_ITEM_FIRST + 3, Item::Toothbrush.into()),
+                // count = 1
+                set(SHOP_COUNT_FIRST + 3, 1),
+                Command::EndIf(Pointer::Block(BlockId::new(9))),
+            ]),
             // 6
-            Block::Code(CodeBlock {
-                commands: vec![
-                    // else if atc[Toothbrush] > 0
-                    if_(expr![atc[Atc::Toothbrush] > 0], 8),
-                ],
-                next_block: Some(Pointer::Block(BlockId::new(7))),
-                else_block: Some(Pointer::Block(BlockId::new(8))),
-            }),
+            BlockContents::Code(vec![
+                // else if atc[Toothbrush] > 0
+                if_(expr![atc[Atc::Toothbrush] > 0], 8),
+            ]),
             // 7
-            Block::Code(CodeBlock {
-                commands: vec![
-                    // item = Toothbrush
-                    set(SHOP_ITEM_FIRST + 3, Item::Toothbrush.into()),
-                    // count = 0
-                    set(SHOP_COUNT_FIRST + 3, 0),
-                    Command::EndIf(Pointer::Block(BlockId::new(9))),
-                ],
-                next_block: Some(Pointer::Block(BlockId::new(9))),
-                else_block: None,
-            }),
+            BlockContents::Code(vec![
+                // item = Toothbrush
+                set(SHOP_ITEM_FIRST + 3, Item::Toothbrush.into()),
+                // count = 0
+                set(SHOP_COUNT_FIRST + 3, 0),
+                Command::EndIf(Pointer::Block(BlockId::new(9))),
+            ]),
             // 8
-            Block::Code(CodeBlock {
-                commands: vec![
-                    // else
-                    // item = -1
-                    set(SHOP_ITEM_FIRST + 3, -1),
-                    // count = 0
-                    set(SHOP_COUNT_FIRST + 3, 0),
-                ],
-                next_block: Some(Pointer::Block(BlockId::new(9))),
-                else_block: None,
-            }),
+            BlockContents::Code(vec![
+                // else
+                // item = -1
+                set(SHOP_ITEM_FIRST + 3, -1),
+                // count = 0
+                set(SHOP_COUNT_FIRST + 3, 0),
+            ]),
             // 9
-            Block::Code(CodeBlock {
-                commands: vec![Command::Return],
-                next_block: None,
-                else_block: None,
-            }),
-        ];
+            BlockContents::Code(vec![Command::Return]),
+        ]);
 
-        let script = Script::with_blocks(blocks);
         let slots = ShopParser::new(&script).parse(BlockId::new(0));
         assert_eq!(slots[0], Slot { item: Some(Item::HotRod), limit: 1, requirements: set![] });
         assert_eq!(slots[1], Slot { item: None, limit: 0, requirements: set![] });

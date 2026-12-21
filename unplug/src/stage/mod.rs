@@ -25,6 +25,9 @@ pub enum Error {
     #[error("unrecognized object id: {0}")]
     UnrecognizedObject(i32),
 
+    #[error("cannot read a stage without analyzing globals.bin first")]
+    MissingGlobals,
+
     #[error(transparent)]
     Script(Box<script::Error>),
 

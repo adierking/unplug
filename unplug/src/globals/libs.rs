@@ -45,8 +45,8 @@ impl<R: ReadSeek + ?Sized> ReadFrom<R> for Libs {
         let table = LibTable::read_from(reader)?;
         let mut entry_points = Vec::with_capacity(NUM_LIBS);
         let mut script_reader = ScriptReader::new(&mut reader);
-        for &entry_point in table.entry_points.iter() {
-            let id = script_reader.read_event(entry_point)?;
+        for (i, offset) in table.entry_points.into_iter().enumerate() {
+            let id = script_reader.read_lib(i, offset)?;
             entry_points.push(id);
         }
         let script = script_reader.finish()?;
@@ -65,11 +65,7 @@ impl<W: WriteSeek + ?Sized> WriteTo<W> for Libs {
         table.write_to(writer)?;
 
         // Write out the script data
-        let mut script = ScriptWriter::new(&self.script);
-        for &id in &*self.entry_points {
-            script.add_block(id)?;
-        }
-        let offsets = script.write_to(&mut writer)?;
+        let offsets = ScriptWriter::new(&self.script).write_to(&mut writer)?;
 
         // Go back and fill in the entry point table
         for (&id, offset) in self.entry_points.iter().zip(&mut *table.entry_points) {

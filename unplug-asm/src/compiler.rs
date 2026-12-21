@@ -14,14 +14,12 @@ use std::ops::Deref;
 use std::rc::Rc;
 use std::result::Result as StdResult;
 use unplug::common::VecText;
-use unplug::event::analysis::SubroutineEffectsMap;
-use unplug::event::block::Block as ScriptBlock;
 use unplug::event::opcodes::{Atom, CmdOp, ExprOp, Ggte, MsgOp, OpcodeMap};
-use unplug::event::script::{Error as ScriptError, Script, ScriptLayout};
+use unplug::event::script::Script;
 use unplug::event::serialize::{
     DeserializeEvent, Error as SerError, EventDeserializer, Result as SerResult,
 };
-use unplug::event::{BlockId, CodeBlock, Command, DataBlock, Pointer};
+use unplug::event::{self, BlockId, Command, Pointer};
 use unplug::globals::{Libs, NUM_LIBS};
 use unplug::stage::Stage;
 
@@ -793,81 +791,68 @@ fn compile_code(
     program: &Program,
     block: &Block,
     diagnostics: SharedDiagnostics,
-) -> Result<ScriptBlock> {
-    let mut code = CodeBlock::new();
+) -> Result<event::BlockContents> {
+    let mut commands = vec![];
     let mut deserializer = AsmDeserializer::new(program, block, diagnostics);
     while deserializer.has_command() {
-        let cmd = Command::deserialize(&mut deserializer)
-            .map_err(|e| ScriptError::WriteCommand(e.into()))?;
-        code.commands.push(cmd);
+        let cmd = Command::deserialize(&mut deserializer)?;
+        commands.push(cmd);
     }
-    if let Some(last) = code.commands.last() {
-        if let Some(args) = last.if_args() {
-            code.next_block = block.next.map(Pointer::Block);
-            code.else_block = Some(args.else_target);
-        } else if let Some(next_id) = last.goto_target() {
-            code.next_block = Some(*next_id);
-        } else if !last.is_control_flow() {
-            code.next_block = block.next.map(Pointer::Block);
-        }
-    } else {
-        code.next_block = block.next.map(Pointer::Block);
-    }
-    Ok(ScriptBlock::Code(code))
+    Ok(event::BlockContents::Code(commands))
 }
 
 /// Converts an operand into a data block.
-fn into_data(program: &Program, value: &Located<Operand>) -> Result<DataBlock> {
+fn into_data(program: &Program, value: &Located<Operand>) -> Result<event::BlockContents> {
     match &**value {
-        Operand::I8(x) => Ok(DataBlock::I8Array(vec![*x])),
-        Operand::U8(x) => Ok(DataBlock::U8Array(vec![*x])),
-        Operand::I16(x) => Ok(DataBlock::I16Array(vec![*x])),
-        Operand::U16(x) => Ok(DataBlock::U16Array(vec![*x])),
-        Operand::I32(x) => Ok(DataBlock::I32Array(vec![*x])),
-        Operand::U32(x) => Ok(DataBlock::U32Array(vec![*x])),
-        Operand::Text(text) => Ok(DataBlock::String(text.clone())),
+        Operand::I8(x) => Ok(event::BlockContents::I8Array(vec![*x])),
+        Operand::U8(x) => Ok(event::BlockContents::U8Array(vec![*x])),
+        Operand::I16(x) => Ok(event::BlockContents::I16Array(vec![*x])),
+        Operand::U16(x) => Ok(event::BlockContents::U16Array(vec![*x])),
+        Operand::I32(x) => Ok(event::BlockContents::I32Array(vec![*x])),
+        Operand::U32(x) => Ok(event::BlockContents::U32Array(vec![*x])),
+        Operand::Text(text) => Ok(event::BlockContents::String(text.clone())),
         Operand::Label(label) => {
             let block = program.labels.get(*label).block;
-            Ok(DataBlock::PtrArray(vec![Pointer::Block(block)]))
+            Ok(event::BlockContents::PointerArray(vec![Pointer::Block(block)]))
         }
-        Operand::Offset(x) => Ok(DataBlock::PtrArray(vec![Pointer::Offset(*x)])),
-        Operand::Atom(x) => Ok(DataBlock::I32Array(vec![Ggte::value(*x).unwrap()])),
+        Operand::Offset(x) => Ok(event::BlockContents::PointerArray(vec![Pointer::Offset(*x)])),
+        Operand::Atom(x) => Ok(event::BlockContents::I32Array(vec![Ggte::value(*x).unwrap()])),
         Operand::ElseLabel(_) => Err(Error::UnexpectedElseLabel),
         Operand::Expr(_) => Err(Error::UnexpectedExpr),
         Operand::MsgCommand(_) => Err(Error::UnexpectedMessage),
-        Operand::Error => Ok(DataBlock::U8Array(vec![])),
+        Operand::Error => Ok(event::BlockContents::Empty),
     }
 }
 
-/// Tries to append `value` to existing data block `block`.
-fn try_append_data(program: &Program, block: &mut DataBlock, value: &Operand) -> bool {
+/// Tries to append `value` to existing block `block`.
+fn try_append_data(program: &Program, block: &mut event::BlockContents, value: &Operand) -> bool {
     match block {
-        DataBlock::I8Array(array) => {
+        event::BlockContents::I8Array(array) => {
             let Operand::I8(x) = *value else { return false };
             array.push(x);
         }
-        DataBlock::U8Array(array) => {
+        event::BlockContents::U8Array(array) => {
             let Operand::U8(x) = *value else { return false };
             array.push(x);
         }
-        DataBlock::I16Array(array) => {
+        event::BlockContents::I16Array(array) => {
             let Operand::I16(x) = *value else { return false };
             array.push(x);
         }
-        DataBlock::U16Array(array) => {
+        event::BlockContents::U16Array(array) => {
             let Operand::U16(x) = *value else { return false };
             array.push(x);
         }
-        DataBlock::I32Array(array) => match *value {
+        event::BlockContents::I32Array(array) => match *value {
             Operand::I32(x) => array.push(x),
             Operand::Atom(x) => array.push(Ggte::value(x).unwrap()),
             _ => return false,
         },
-        DataBlock::U32Array(array) => {
+        event::BlockContents::U32Array(array) => {
             let Operand::U32(x) = *value else { return false };
             array.push(x);
         }
-        DataBlock::PtrArray(array) => {
+        event::BlockContents::PointerArray(array) => {
             let ptr = match *value {
                 Operand::Label(label) => Pointer::Block(program.labels.get(label).block),
                 Operand::Offset(offset) => Pointer::Offset(offset),
@@ -875,20 +860,24 @@ fn try_append_data(program: &Program, block: &mut DataBlock, value: &Operand) ->
             };
             array.push(ptr);
         }
-        DataBlock::String(text) => match value {
+        event::BlockContents::String(text) => match value {
             Operand::I8(b) if *b != 0 => text.push(*b as u8).unwrap(),
             Operand::U8(b) if *b != 0 => text.push(*b).unwrap(),
             Operand::Text(other) => text.extend(other.iter()),
             _ => return false,
         },
-        DataBlock::ObjBone(_) | DataBlock::ObjPair(_) | DataBlock::Variable(_) => return false, // Not supported
+
+        event::BlockContents::Empty
+        | event::BlockContents::Code(_)
+        | event::BlockContents::ObjBone(_)
+        | event::BlockContents::ObjPair(_) => return false, // Not supported
     }
     true
 }
 
-/// Compiles a data block.
-fn compile_data(program: &Program, data: &[Located<Operand>]) -> Result<ScriptBlock> {
-    let mut blocks: Vec<DataBlock> = vec![];
+/// Compiles data blocks from a list of operands.
+fn compile_data(program: &Program, data: &[Located<Operand>]) -> Result<Vec<event::BlockContents>> {
+    let mut blocks = vec![];
     for value in data {
         if matches!(**value, Operand::Error) {
             continue;
@@ -900,41 +889,50 @@ fn compile_data(program: &Program, data: &[Located<Operand>]) -> Result<ScriptBl
         }
         blocks.push(into_data(program, value)?);
     }
-    match blocks.len().cmp(&1) {
-        Ordering::Greater => Ok(ScriptBlock::Data(DataBlock::Variable(blocks))),
-        Ordering::Equal => Ok(ScriptBlock::Data(blocks.remove(0))),
-        Ordering::Less => Ok(ScriptBlock::Data(DataBlock::U8Array(vec![]))),
-    }
+    Ok(blocks)
 }
 
 /// Compiles a program into an event script.
 pub fn compile(program: &Program) -> CompileOutput<CompiledScript> {
-    // Compile each block individually
-    let mut script_blocks = vec![];
+    let mut script_blocks = vec![event::Block::new(); program.blocks.len()];
     let diagnostics = Rc::new(RefCell::new(vec![]));
-    for block in &program.blocks {
-        let script_block = match &block.content {
+    let mut current = program.first_block;
+    while let Some(current_id) = current {
+        let block = current_id.get(&program.blocks);
+        let mut actual_next = block.next;
+        let contents = match &block.content {
             Some(BlockContent::Code(_)) | None => {
+                // TODO: Remove this unwrap() and emit a diagnostic instead
                 compile_code(program, block, Rc::clone(&diagnostics)).unwrap()
             }
-            Some(BlockContent::Data(data)) => compile_data(program, data).unwrap(),
+            Some(BlockContent::Data(data)) => {
+                let mut blocks = compile_data(program, data).unwrap();
+                match blocks.len().cmp(&1) {
+                    Ordering::Less => event::BlockContents::Empty,
+                    Ordering::Equal => blocks.remove(0),
+                    Ordering::Greater => {
+                        // If we got more than one data block, put the first one at the current ID
+                        // (which is what any labels will be pointing to) and then put the rest at
+                        // the end with new IDs.
+                        for contents in blocks.drain(1..).rev() {
+                            script_blocks.push(event::Block {
+                                next: actual_next,
+                                contents,
+                                ..Default::default()
+                            });
+                            actual_next = Some(BlockId::new(script_blocks.len() - 1));
+                        }
+                        blocks.remove(0)
+                    }
+                }
+            }
         };
-        script_blocks.push(script_block);
+        *current_id.get_mut(&mut script_blocks) =
+            event::Block { next: actual_next, contents, ..Default::default() };
+        current = block.next;
     }
 
-    // Chain the blocks together using made-up file offsets so they end up in the right order
-    // TODO: Ideally we should refactor this so that we don't need to make up offsets
-    let mut block_offsets = vec![0; script_blocks.len()];
-    let mut offset = 0x1000; // HACK: this should be outside the stage header
-    let mut current = program.first_block;
-    while let Some(block_id) = current {
-        *block_id.get_mut(&mut block_offsets) = offset;
-        offset += 1;
-        current = block_id.get(&program.blocks).next;
-    }
-
-    let layout = ScriptLayout::new(block_offsets, SubroutineEffectsMap::new());
-    let script = Script::with_blocks_and_layout(script_blocks, layout);
+    let script = Script::with_blocks(script_blocks, program.first_block).unwrap();
     let diagnostics = Rc::try_unwrap(diagnostics).unwrap().into_inner();
 
     // Since this is the final step, fail if any errors were omitted.

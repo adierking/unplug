@@ -21,7 +21,9 @@ use std::io;
 use std::sync::Arc;
 use thiserror::Error;
 use unplug::common::text;
+use unplug::event::block;
 use unplug::event::command;
+use unplug::event::expr;
 use unplug::event::script;
 use unplug::event::serialize;
 use unplug::from_error_boxed;
@@ -147,10 +149,16 @@ pub enum Error {
     UnrecognizedAtom(SmolStr),
 
     #[error(transparent)]
+    Block(Box<block::Error>),
+
+    #[error(transparent)]
     Command(Box<command::Error>),
 
     #[error(transparent)]
     Encoding(Box<text::Error>),
+
+    #[error(transparent)]
+    Expr(Box<expr::Error>),
 
     #[error(transparent)]
     Io(Box<io::Error>),
@@ -162,11 +170,39 @@ pub enum Error {
     Serialize(Box<serialize::Error>),
 }
 
-from_error_boxed!(Error::Command, command::Error);
 from_error_boxed!(Error::Encoding, text::Error);
 from_error_boxed!(Error::Io, io::Error);
 from_error_boxed!(Error::Script, script::Error);
 from_error_boxed!(Error::Serialize, serialize::Error);
+
+impl From<command::Error> for Error {
+    fn from(err: command::Error) -> Self {
+        match err {
+            command::Error::Serialize(inner) => Self::Serialize(inner),
+            _ => Self::Command(Box::from(err)),
+        }
+    }
+}
+
+impl From<expr::Error> for Error {
+    fn from(err: expr::Error) -> Self {
+        match err {
+            expr::Error::Serialize(inner) => Self::Serialize(inner),
+            _ => Self::Expr(Box::from(err)),
+        }
+    }
+}
+
+impl From<block::Error> for Error {
+    fn from(err: block::Error) -> Self {
+        match err {
+            block::Error::Command(inner) => Self::Command(inner),
+            block::Error::Expr(inner) => Self::Expr(inner),
+            block::Error::Serialize(inner) => Self::Serialize(inner),
+            _ => Self::Block(Box::from(err)),
+        }
+    }
+}
 
 impl From<Error> for serialize::Error {
     fn from(e: Error) -> Self {

@@ -46,7 +46,6 @@ impl<'a> ProgramAssembler<'a> {
             self.scan_labels();
             self.parse_instructions();
             self.split_blocks();
-            self.prune_blocks();
             // Ensure blocks have the correct flags. This isn't strictly necessary for compilation,
             // but it allows the program to be written back out using `ProgramWriter`.
             self.program.mark_subroutines();
@@ -187,27 +186,6 @@ impl<'a> ProgramAssembler<'a> {
                     }
                 }
             }
-        }
-    }
-
-    /// Filters out empty blocks by adjusting surrounding blocks to jump over them.
-    fn prune_blocks(&mut self) {
-        let mut prev: Option<BlockId> = None;
-        let mut current = self.program.first_block;
-        while let Some(block_id) = current {
-            let block = block_id.get(&self.program.blocks);
-            let next = block.next;
-            if block.is_empty() {
-                // We can't delete the block because that would shift all the IDs, but we can make
-                // the previous block (or start of the program) jump over this one
-                match prev {
-                    Some(prev) => prev.get_mut(&mut self.program.blocks).next = next,
-                    None => self.program.first_block = next,
-                }
-            } else {
-                prev = current;
-            }
-            current = next;
         }
     }
 

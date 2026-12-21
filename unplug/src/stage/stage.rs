@@ -470,7 +470,8 @@ impl Stage {
             None => vec![],
         };
 
-        let mut script = ScriptReader::with_libs(&mut reader, &libs.script, &libs.entry_points);
+        let globals = libs.script.analysis().ok_or(Error::MissingGlobals)?;
+        let mut script = ScriptReader::with_globals(&mut reader, globals);
         let on_prologue = header.on_prologue.map(|o| script.read_event(o.get())).transpose()?;
         let on_startup = header.on_startup.map(|o| script.read_event(o.get())).transpose()?;
         let on_dead = header.on_dead.map(|o| script.read_event(o.get())).transpose()?;
@@ -536,9 +537,7 @@ impl<W: WriteSeek + ?Sized> WriteTo<W> for Stage {
             NonNoneList(self.unk_30.as_slice().into()).write_to(writer)?;
         }
 
-        let mut script = ScriptWriter::new(&self.script);
-        self.events().try_for_each(|(_, b)| script.add_block(b))?;
-        let offsets = script.write_to(&mut writer)?;
+        let offsets = ScriptWriter::new(&self.script).write_to(&mut writer)?;
         let end_offset = writer.stream_position()?;
 
         let resolve_event = |b| NonZeroU32::new(offsets.get(b));

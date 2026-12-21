@@ -416,8 +416,8 @@ impl<I: IntoIterator<Item = SerializedValue>> SimpleDeserializer<I> {
         Self { iter, next }
     }
 
-    /// Match the value at the current cursor position by passing it to `matcher`, and if
-    /// successful, advance to the next one and return it.
+    /// Matches the value at the current cursor position by passing it to `matcher`, and if
+    /// successful, advances to the next one and returns it.
     fn read<T, F>(&mut self, matcher: F) -> Option<T>
     where
         F: FnOnce(SerializedValue) -> std::result::Result<T, SerializedValue>,

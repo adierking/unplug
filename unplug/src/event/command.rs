@@ -31,9 +31,25 @@ pub enum Error {
     Serialize(Box<serialize::Error>),
 }
 
-from_error_boxed!(Error::Expr, expr::Error);
-from_error_boxed!(Error::Msg, msg::Error);
 from_error_boxed!(Error::Serialize, serialize::Error);
+
+impl From<expr::Error> for Error {
+    fn from(err: expr::Error) -> Self {
+        match err {
+            expr::Error::Serialize(inner) => Self::Serialize(inner),
+            _ => Self::Expr(Box::from(err)),
+        }
+    }
+}
+
+impl From<msg::Error> for Error {
+    fn from(err: msg::Error) -> Self {
+        match err {
+            msg::Error::Serialize(inner) => Self::Serialize(inner),
+            _ => Self::Msg(Box::from(err)),
+        }
+    }
+}
 
 /// A command in an event.
 #[derive(Debug, Clone, PartialEq, Eq)]

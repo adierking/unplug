@@ -1,3 +1,4 @@
+use super::analyzer::Analysis;
 use super::block::BlockInfo;
 use super::subroutine::{SubroutineEffects, SubroutineInfoMap};
 use super::value::{ArrayKind, Definition, DefinitionMap, Label, Value, ValueKind};
@@ -67,7 +68,7 @@ impl From<Vec<Value>> for LiveValue {
 }
 
 /// The state of all live information in the middle of a block.
-pub(super) struct LiveState {
+pub(super) struct LiveState<'g> {
     /// The values which are currently live.
     values: HashMap<Label, LiveValue>,
     /// The labels which have been killed so far.
@@ -78,9 +79,11 @@ pub(super) struct LiveState {
     sp_stack: Vec<u8>,
     /// The current value of the stack pointer.
     sp: u8,
+    /// The globals script analysis to use, if any.
+    globals: Option<&'g Analysis>,
 }
 
-impl LiveState {
+impl<'g> LiveState<'g> {
     /// Constructs an empty `LiveState`.
     pub(super) fn new() -> Self {
         Self {
@@ -89,7 +92,12 @@ impl LiveState {
             references: vec![],
             sp_stack: vec![],
             sp: 0,
+            globals: None,
         }
+    }
+
+    pub(super) fn with_globals(globals: &'g Analysis) -> Self {
+        Self { globals: Some(globals), ..Self::new() }
     }
 
     /// Finalizes the state into a `BlockInfo`. New definitions will be inserted into `defs`.
@@ -128,7 +136,6 @@ impl LiveState {
         &mut self,
         cmd: &Command,
         subs: &SubroutineInfoMap,
-        libs: &[SubroutineEffects],
     ) -> Result<()> {
         // TODO: Maybe make a generic interface to iterate over a command's expressions
         match cmd {
@@ -144,7 +151,7 @@ impl LiveState {
             Command::EndIf(_) => Ok(()),
             Command::Break(_) => Ok(()),
             Command::Run(ptr) => self.analyze_run(*ptr, subs),
-            Command::Lib(index) => self.analyze_lib(*index, libs),
+            Command::Lib(index) => self.analyze_lib(*index),
             Command::PushBp => self.analyze_push_bp(),
             Command::PopBp => self.analyze_pop_bp(),
             Command::SetSp(e) => self.analyze_set_sp(e),
@@ -242,9 +249,13 @@ impl LiveState {
         Ok(())
     }
 
-    fn analyze_lib(&mut self, index: i16, libs: &[SubroutineEffects]) -> Result<()> {
-        if index >= 0 && (index as usize) < libs.len() {
-            self.analyze_sub_call(&libs[index as usize]);
+    fn analyze_lib(&mut self, index: i16) -> Result<()> {
+        if index >= 0
+            && let Some(globals) = self.globals
+            && let Some(entry) = globals.lib(index as usize)
+            && let Some(lib) = globals.subroutine(entry)
+        {
+            self.analyze_sub_call(lib);
             Ok(())
         } else {
             Err(Error::InvalidLibrary(index))
@@ -685,7 +696,7 @@ mod tests {
         let mut state = LiveState::new();
         let subs = SubroutineInfoMap::new();
         for cmd in commands {
-            state.analyze_command(cmd, &subs, &[]).unwrap();
+            state.analyze_command(cmd, &subs).unwrap();
         }
 
         let mut defs = DefinitionMap::with_key();
@@ -714,7 +725,7 @@ mod tests {
         let mut state = LiveState::new();
         let subs = SubroutineInfoMap::new();
         for cmd in commands {
-            state.analyze_command(cmd, &subs, &[]).unwrap();
+            state.analyze_command(cmd, &subs).unwrap();
         }
 
         let mut defs = DefinitionMap::with_key();
@@ -738,7 +749,7 @@ mod tests {
         let mut state = LiveState::new();
         let subs = SubroutineInfoMap::new();
         for cmd in commands {
-            state.analyze_command(cmd, &subs, &[]).unwrap();
+            state.analyze_command(cmd, &subs).unwrap();
         }
 
         let mut defs = DefinitionMap::with_key();

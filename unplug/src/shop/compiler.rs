@@ -2,10 +2,10 @@ use super::{Requirement, SHOP_COUNT_FIRST, SHOP_ITEM_FIRST, Slot};
 
 use crate::data::{Atc, Item};
 use crate::event::command::{IfArgs, SetArgs};
-use crate::event::{Block, BlockId, CodeBlock, Command, Expr, Pointer, Script, SetExpr};
+use crate::event::script::InsertAt;
+use crate::event::{BlockContents, BlockId, Command, Expr, Pointer, Script, SetExpr};
 use std::convert::TryFrom;
-use tracing::level_filters::STATIC_MAX_LEVEL;
-use tracing::{Level, trace, warn};
+use tracing::warn;
 
 const TIMER_5_RATE: i16 = 200;
 const TIMER_10_RATE: i16 = 100;
@@ -116,7 +116,7 @@ impl ItemContext {
 /// Builds up a code block.
 #[derive(Default)]
 struct BlockBuilder {
-    code: CodeBlock,
+    commands: Vec<Command>,
 }
 
 impl BlockBuilder {
@@ -127,7 +127,7 @@ impl BlockBuilder {
 
     /// Adds `command` to the end of the block.
     fn emit(&mut self, command: Command) {
-        self.code.commands.push(command);
+        self.commands.push(command);
     }
 
     /// Emits a `Set()` command which sets `var` to `value`.
@@ -159,84 +159,44 @@ impl BlockBuilder {
         self.emit(Command::EndIf(target.into()));
     }
 
-    /// Finishes building the block and returns the inner `CodeBlock`.
-    fn finish(self) -> CodeBlock {
-        self.code
-    }
-}
-
-/// A compiled shop configuration which can be inserted back into the original script.
-pub(super) struct CompiledShop<'s> {
-    script: &'s mut Script,
-    root: BlockId,
-}
-
-#[allow(dead_code)]
-impl CompiledShop<'_> {
-    /// Appends the compiled code to the script and returns the root block ID.
-    pub(super) fn append(self) -> BlockId {
-        self.root
-    }
-
-    /// Replaces `old_root` in the script with the compiled code.
-    pub(super) fn replace(self, old_root: BlockId) {
-        self.script.redirect_block(old_root, self.root);
-    }
-
-    /// Debug logging for the compiled code
-    fn log(&self) {
-        trace!("Compiled shop code:");
-        let order = self.script.reverse_postorder(self.root);
-        for id in order {
-            let block = self.script.block(id);
-            for command in block.commands().unwrap() {
-                trace!("{:<4} {:?}", id.index(), command);
-            }
-        }
+    /// Finishes building the block and returns the `BlockContents`.
+    fn finish(self) -> BlockContents {
+        BlockContents::Code(self.commands)
     }
 }
 
 /// Compiles a shop configuration into script code.
-pub(super) struct ShopCompiler<'s> {
-    /// The script to operate on.
-    script: &'s mut Script,
-    /// The last full block that was emitted, if any.
-    last_block: Option<BlockId>,
+pub(super) struct ShopCompiler {
+    /// The script being built.
+    script: Script,
 }
 
-impl<'s> ShopCompiler<'s> {
-    /// Creates a new `ShopCompiler` that operates on `script`.
-    pub(super) fn new(script: &'s mut Script) -> Self {
-        Self { script, last_block: None }
+impl ShopCompiler {
+    /// Creates a new `ShopCompiler`.
+    pub(super) fn new() -> Self {
+        Self { script: Script::new() }
     }
 
-    /// Compiles `slots` into shop code and returns a `CompiledShop` which can be inserted back into
-    /// the script.
+    /// Compiles `slots` into shop code and returns a standalone `Script` which can be inserted back
+    /// into the original.
     #[must_use]
-    pub(super) fn compile(mut self, slots: &[Slot]) -> CompiledShop<'s> {
-        // We compile things in backwards order so that we can resolve all of the block edges in one
-        // pass. Start with the return statement and then compile all the slots in reverse.
-        let _return_block = self.compile_block(|b| {
+    pub(super) fn compile(mut self, slots: &[Slot]) -> Script {
+        // We compile things in backwards order so that we can reference blocks more easily.
+        // Start with the return statement and then compile all the slots in reverse.
+        let _return_block = self.prepend_block(|b| {
             b.emit(Command::Return);
         });
-
         for (index, slot) in slots.iter().enumerate().rev() {
             self.compile_slot(slot, index);
         }
-
-        let root = self.last_block.unwrap();
-        let compiled = CompiledShop { script: self.script, root };
-        if STATIC_MAX_LEVEL >= Level::TRACE {
-            compiled.log();
-        }
-        compiled
+        self.script
     }
 
     /// Compiles code for filling in `slot` at `index`.
     fn compile_slot(&mut self, slot: &Slot, index: usize) {
         // As in compile(), we build up the blocks backwards to make the edges easy to connect.
 
-        let end_block = self.last_block.expect("no end block");
+        let end_block = self.script.first_block_id().expect("no end block");
         let mut ctx = ItemContext::new(slot, index, end_block);
 
         // If the slot has no item or it has requirements, there needs to be a block to hide it
@@ -264,7 +224,7 @@ impl<'s> ShopCompiler<'s> {
 
     /// Compiles a slot which is hidden.
     fn compile_slot_hidden(&mut self, ctx: &mut ItemContext) {
-        ctx.hide_block = Some(self.compile_block(|b| {
+        ctx.hide_block = Some(self.prepend_block(|b| {
             b.emit_set_slot_empty(ctx.index);
         }));
     }
@@ -305,7 +265,7 @@ impl<'s> ShopCompiler<'s> {
 
         // vars[SLOT_ITEM] = ITEM
         // vars[SLOT_COUNT] = 0
-        let disable_block = self.compile_block(|b| {
+        let disable_block = self.prepend_block(|b| {
             b.emit_set_slot(ctx.index, item, Expr::Imm16(0));
             if ctx.hide_block.is_some() {
                 // Jump over the hide block
@@ -315,7 +275,7 @@ impl<'s> ShopCompiler<'s> {
 
         let else_block = if let Some(hide_block) = ctx.hide_block {
             // else if (<acquired>)
-            self.compile_block(|b| {
+            self.prepend_block(|b| {
                 b.emit_if_else(acquired.clone(), hide_block);
             })
         } else {
@@ -325,7 +285,7 @@ impl<'s> ShopCompiler<'s> {
 
         // vars[SLOT_ITEM] = <item>
         // vars[SLOT_COUNT] = 1
-        let enable_block = self.compile_block(|b| {
+        let enable_block = self.prepend_block(|b| {
             b.emit_set_slot(ctx.index, item, Expr::Imm16(1));
             b.emit_endif(ctx.end_block);
         });
@@ -342,11 +302,11 @@ impl<'s> ShopCompiler<'s> {
         //     <enable>
         //   }
         if ctx.item == Some(Item::Timer5) {
-            let _disable_block_2 = self.compile_block(|b| {
+            let _disable_block_2 = self.prepend_block(|b| {
                 b.emit_set_slot(ctx.index, item, Expr::Imm16(0));
                 b.emit_endif(ctx.end_block);
             });
-            let _if_no_timer_block = self.compile_block(|b| {
+            let _if_no_timer_block = self.prepend_block(|b| {
                 let condition = compile_requirements(&[
                     Requirement::MissingItem(Item::Timer10),
                     Requirement::MissingItem(Item::Timer15),
@@ -356,7 +316,7 @@ impl<'s> ShopCompiler<'s> {
         }
 
         // if (!<acquired> && <requirements>)
-        let _if_missing_and_visible_block = self.compile_block(|b| {
+        let _if_missing_and_visible_block = self.prepend_block(|b| {
             let missing = acquired.negate();
             let requirements = compile_requirements(&ctx.requirements);
             let condition = match requirements {
@@ -385,7 +345,7 @@ impl<'s> ShopCompiler<'s> {
         // vars[SLOT_ITEM] = <item>
         // vars[SLOT_COUNT] = vars[0]
         let temp_var = expr![var[0]];
-        let set_block = self.compile_block(|b| {
+        let set_block = self.prepend_block(|b| {
             b.emit_set_slot(ctx.index, item, temp_var.clone());
             if ctx.hide_block.is_some() {
                 // Jump over the hide block
@@ -394,11 +354,11 @@ impl<'s> ShopCompiler<'s> {
         });
 
         // vars[0] = 0
-        let _reset_block = self.compile_block(|b| {
+        let _reset_block = self.prepend_block(|b| {
             b.emit_set(0, Expr::Imm16(0));
         });
 
-        let _remaining_block = self.compile_block(|b| {
+        let _remaining_block = self.prepend_block(|b| {
             // vars[0] = <limit> - item[<item>]
             b.emit_set(0, expr![{ ctx.limit } - item[item]]);
             // if (vars[0] < 0)
@@ -407,44 +367,20 @@ impl<'s> ShopCompiler<'s> {
 
         // If() statement for the visibility conditions
         if let Some(condition) = compile_requirements(&ctx.requirements) {
-            let _if_visible_block = self.compile_block(|b| {
+            let _if_visible_block = self.prepend_block(|b| {
                 b.emit_if_else(condition, ctx.hide_block.unwrap());
             });
         }
     }
 
-    /// Calls `build` with a `BlockBuilder` and appends the resulting block to the script. The block
-    /// will be chained on top of the previously-emitted block as necessary.
-    fn compile_block<F>(&mut self, build: F) -> BlockId
+    /// Calls `build` with a `BlockBuilder` and prepends the resulting block to the script.
+    fn prepend_block<F>(&mut self, build: F) -> BlockId
     where
         F: FnOnce(&mut BlockBuilder),
     {
         let mut builder = BlockBuilder::new();
         build(&mut builder);
-        self.emit_block(builder.finish())
-    }
-
-    fn emit_block(&mut self, mut block: CodeBlock) -> BlockId {
-        let last = match block.commands.last() {
-            Some(last) => last,
-            None => panic!("cannot emit an empty block"),
-        };
-
-        if let Some(target) = last.goto_target() {
-            // Last command is a goto command - use its target
-            block.next_block = Some(*target);
-        } else {
-            // Next block is the last one emitted
-            block.next_block = self.last_block.map(Pointer::from);
-            // Else block comes from an ending if() statement
-            if let Some(args) = last.if_args() {
-                block.else_block = Some(args.else_target);
-            }
-        }
-
-        let id = self.script.push(Block::Code(block));
-        self.last_block = Some(id);
-        id
+        self.script.insert(InsertAt::Start, builder.finish())
     }
 }
 
@@ -462,14 +398,8 @@ mod tests {
     }
 
     fn compile(slots: &[Slot]) -> Vec<Command> {
-        let mut script = Script::new();
-        let root = ShopCompiler::new(&mut script).compile(slots).append();
-        script
-            .reverse_postorder(root)
-            .into_iter()
-            .flat_map(|id| script.block(id).commands().unwrap())
-            .cloned()
-            .collect()
+        let script = ShopCompiler::new().compile(slots);
+        script.iter_block_contents().flat_map(|(_, c)| c.commands().unwrap().clone()).collect()
     }
 
     fn set(var: usize, value: i16) -> Command {
@@ -495,9 +425,8 @@ mod tests {
     }
 
     fn compile_and_parse(shop: &Shop) -> Shop {
-        let mut script = Script::new();
-        let root = ShopCompiler::new(&mut script).compile(shop.slots()).append();
-        Shop::with_slots(ShopParser::new(&script).parse(root))
+        let script = ShopCompiler::new().compile(shop.slots());
+        Shop::with_slots(ShopParser::new(&script).parse(script.first_block_id().unwrap()))
     }
 
     #[test]

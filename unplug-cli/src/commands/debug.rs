@@ -11,7 +11,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::Instant;
 use unplug::data::{self, Resource};
-use unplug::event::{Block, Script};
+use unplug::event::{BlockContents, Script};
 use unplug::globals::{GlobalsBuilder, Libs};
 use unplug::stage::Stage;
 
@@ -80,40 +80,27 @@ fn do_dump_stage(stage: &Stage, flags: &DumpFlags, mut out: impl Write) -> Resul
     writeln!(out, "on_pose: {:?}", stage.on_pose)?;
     writeln!(out, "on_time_cycle: {:?}", stage.on_time_cycle)?;
     writeln!(out, "on_time_up: {:?}", stage.on_time_up)?;
+    writeln!(out)?;
 
     dump_script(&stage.script, flags, out)?;
     Ok(())
 }
 
 fn dump_script(script: &Script, flags: &DumpFlags, mut out: impl Write) -> Result<()> {
-    write!(out, "\nDATA\n\n")?;
-    if flags.no_offsets {
-        writeln!(out, "id   value")?;
-    } else {
-        writeln!(out, "off   id   value")?;
-    }
-    for (location, block) in script.blocks_ordered() {
-        if let Block::Data(data) = block {
-            if flags.no_offsets {
-                writeln!(out, "{:<4} {:?}", location.id.index(), data)?;
-            } else {
-                writeln!(out, "{:<5x} {:<4} {:?}", location.offset, location.id.index(), data)?;
-            }
-        }
-    }
-
-    write!(out, "\nCODE\n\n")?;
-    if flags.no_offsets {
-        writeln!(out, "id   command")?;
-    } else {
-        writeln!(out, "off   id   command")?;
-    }
-    for (location, command) in script.commands_ordered() {
-        let block = location.block;
-        if flags.no_offsets {
-            writeln!(out, "{:<4} {:?}", block.id.index(), command)?;
+    for (id, block) in script.iter_blocks() {
+        let prefix = if !flags.no_offsets
+            && let Some(offset) = block.offset
+        {
+            format!("{:>5x} {:>4}", offset, id.index())
         } else {
-            writeln!(out, "{:<5x} {:<4} {:?}", block.offset, block.id.index(), command)?;
+            format!("{:>4}", id.index())
+        };
+        if let BlockContents::Code(commands) = &block.contents {
+            for command in commands {
+                writeln!(out, "{prefix} {command:?}")?;
+            }
+        } else {
+            writeln!(out, "{prefix} {:?}", block.contents)?;
         }
     }
     Ok(())
