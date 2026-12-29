@@ -7,6 +7,7 @@ use crate::event::serialize::{
     self, DeserializeEvent, EventSerializer, SerializeEvent, SerializedValue, SimpleDeserializer,
     SimpleSerializer,
 };
+use bitflags::bitflags;
 use derive_more::From;
 use thiserror::Error;
 
@@ -45,6 +46,15 @@ impl From<expr::Error> for Error {
             expr::Error::Serialize(s) => Self::Serialize(s),
             _ => Self::Expr(Box::from(err)),
         }
+    }
+}
+
+bitflags! {
+    /// Flags which provide hints about the purpose of a block.
+    #[derive(Default)]
+    pub struct BlockHints: u8 {
+        /// The block is not reachable from any entry point.
+        const UNUSED = 1 << 0;
     }
 }
 
@@ -114,6 +124,24 @@ impl BlockContents {
             _ => None,
         }
     }
+
+    /// If this block carries a list of values, splits the array off starting at index `at`. The
+    /// returned block will contain elements `[at, len)` and the split-from block will contain
+    /// elements `[0, at)`. Returns `None` if the block does not hold a list.
+    pub fn split_off(&mut self, at: usize) -> Option<Self> {
+        match self {
+            Self::Code(commands) => Some(Self::Code(commands.split_off(at))),
+            Self::I8Array(items) => Some(Self::I8Array(items.split_off(at))),
+            Self::U8Array(items) => Some(Self::U8Array(items.split_off(at))),
+            Self::I16Array(items) => Some(Self::I16Array(items.split_off(at))),
+            Self::U16Array(items) => Some(Self::U16Array(items.split_off(at))),
+            Self::I32Array(items) => Some(Self::I32Array(items.split_off(at))),
+            Self::U32Array(items) => Some(Self::U32Array(items.split_off(at))),
+            Self::PointerArray(items) => Some(Self::PointerArray(items.split_off(at))),
+            Self::String(_) => None, // TODO
+            Self::Empty | Self::ObjBone(_) | Self::ObjPair(_) => None,
+        }
+    }
 }
 
 impl SerializeEvent for BlockContents {
@@ -163,6 +191,9 @@ pub struct Block {
     pub prev: Option<BlockId>,
     /// The offset of the block in its original file, if any.
     pub offset: Option<u32>,
+    /// Hints about the block's purpose. These are populated while reading the script and are meant
+    /// for downstream consumers. They do not affect how the block is read or written.
+    pub hints: BlockHints,
     /// The block's contents.
     pub contents: BlockContents,
 }
@@ -295,6 +326,7 @@ impl Block {
             next: self.next.map(rebase_id),
             prev: self.prev.map(rebase_id),
             offset: self.offset,
+            hints: self.hints,
             contents,
         }
     }
@@ -426,6 +458,7 @@ mod tests {
             next: Some(BlockId::new(2)),
             prev: Some(BlockId::new(1)),
             offset: Some(100),
+            hints: BlockHints::empty(),
             contents: BlockContents::Code(vec![
                 Command::Run(Pointer::Block(BlockId::new(5))),
                 Command::Run(Pointer::Offset(200)),
@@ -442,6 +475,7 @@ mod tests {
             next: Some(BlockId::new(12)),
             prev: Some(BlockId::new(11)),
             offset: Some(100),
+            hints: BlockHints::empty(),
             contents: BlockContents::Code(vec![
                 Command::Run(Pointer::Block(BlockId::new(15))),
                 Command::Run(Pointer::Offset(200)),
@@ -463,6 +497,7 @@ mod tests {
             next: Some(BlockId::new(2)),
             prev: Some(BlockId::new(1)),
             offset: Some(100),
+            hints: BlockHints::empty(),
             contents: BlockContents::PointerArray(vec![
                 Pointer::Block(BlockId::new(3)),
                 Pointer::Offset(200),
@@ -473,6 +508,7 @@ mod tests {
             next: Some(BlockId::new(12)),
             prev: Some(BlockId::new(11)),
             offset: Some(100),
+            hints: BlockHints::empty(),
             contents: BlockContents::PointerArray(vec![
                 Pointer::Block(BlockId::new(13)),
                 Pointer::Offset(200),

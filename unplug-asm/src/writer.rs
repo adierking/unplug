@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use unplug::common::{Text, VecText};
 use unplug::data::Resource;
+use unplug::event::block::BlockHints;
 use unplug::event::opcodes::{Atom, CmdOp, ExprOp, MsgOp};
 use unplug::event::serialize::{EventSerializer, Result as SerResult, SerializeEvent};
 use unplug::event::{BlockId, Pointer, Script};
@@ -377,18 +378,28 @@ impl<'a> ProgramBuilder<'a> {
             let mut ser = AsmSerializer::new(self.script, &mut self.program.labels);
             sblock.contents.serialize(&mut ser)?;
             pblock.content = ser.finish();
+            if sblock.hints.contains(BlockHints::UNUSED) {
+                pblock.flags.insert(BlockFlags::UNUSED);
+            }
             pblock.next = sblock.next;
         }
         self.program.mark_subroutines();
         for (i, block) in self.program.blocks.iter_mut().enumerate() {
-            if block.is_code()
+            let name_prefix = if block.flags.contains(BlockFlags::UNUSED) {
+                Some("unused")
+            } else if block.is_code()
                 && block.flags.contains(BlockFlags::SUBROUTINE)
                 && !block.flags.contains(BlockFlags::ENTRY_POINT)
             {
+                Some("sub")
+            } else {
+                None
+            };
+            if let Some(name_prefix) = name_prefix {
                 let id = BlockId::new(i);
                 let offset =
                     self.script.block(id).offset.map(|o| o as usize).unwrap_or_else(|| id.index());
-                let name = format!("sub_{offset:05x}");
+                let name = format!("{name_prefix}_{offset:05x}");
                 match self.program.labels.find_block(id).first() {
                     Some(&label) => self.program.labels.rename(label, name)?,
                     None => self.program.labels.insert_new(name, id, Span::EMPTY)?,
@@ -412,6 +423,20 @@ fn operand_type(op: &Operand) -> DirOp {
     }
 }
 
+/// Options that control how assembly code is written.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// If true, include unused blocks in the output, otherwise ignore them. Defaults to true in
+    /// order to preserve the original script as much as possible.
+    pub include_unused: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { include_unused: true }
+    }
+}
+
 type EntryPointVec = SmallVec<[EntryPoint; 1]>;
 
 /// Writes out a program as human-readable assembly code.
@@ -419,16 +444,17 @@ struct ProgramWriter<'a, W: Write> {
     writer: W,
     program: &'a Program,
     block_entries: HashMap<BlockId, EntryPointVec>,
+    options: Options,
 }
 
 impl<'a, W: Write> ProgramWriter<'a, W> {
-    fn new(writer: W, program: &'a Program) -> Self {
+    fn new(writer: W, program: &'a Program, options: Options) -> Self {
         // Reverse the program's event map
         let mut block_entries = HashMap::<BlockId, EntryPointVec>::new();
         for (&kind, &block) in &program.entry_points {
             block_entries.entry(*block).or_default().push(kind);
         }
-        Self { writer, program, block_entries }
+        Self { writer, program, block_entries, options }
     }
 
     fn write(mut self) -> io::Result<()> {
@@ -437,11 +463,20 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
         let mut first = true;
         while let Some(id) = current {
             let block = id.get(&self.program.blocks);
-            if !first && (block.flags.contains(BlockFlags::SUBROUTINE) || block.is_data()) {
+            current = block.next;
+            if block.is_empty() {
+                continue;
+            }
+            if !self.options.include_unused && block.flags.contains(BlockFlags::UNUSED) {
+                continue;
+            }
+            if !first
+                && !block.flags.contains(BlockFlags::UNUSED)
+                && (block.flags.contains(BlockFlags::SUBROUTINE) || block.is_data())
+            {
                 write!(self.writer, "\n\n")?;
             }
             self.write_block(id, block)?;
-            current = block.next;
             first = false;
         }
         let _ = self.writer.flush();
@@ -639,11 +674,24 @@ pub fn disassemble_stage(stage: &Stage, name: &str) -> Result<Program> {
     builder.finish()
 }
 
-/// Writes `program` as assembly program text to `writer`.
+/// Writes `program` as assembly program text to `writer` using default options.
 pub fn write_program(program: &Program, mut writer: impl Write) -> io::Result<()> {
-    write_program_impl(program, &mut writer)
+    write_program_impl(program, &mut writer, Options::default())
 }
 
-fn write_program_impl(program: &Program, writer: &mut dyn Write) -> io::Result<()> {
-    ProgramWriter::new(writer, program).write()
+/// Writes `program` as assembly program text to `writer` using options from `options`.
+pub fn write_program_with_options(
+    program: &Program,
+    mut writer: impl Write,
+    options: Options,
+) -> io::Result<()> {
+    write_program_impl(program, &mut writer, options)
+}
+
+fn write_program_impl(
+    program: &Program,
+    writer: &mut dyn Write,
+    options: Options,
+) -> io::Result<()> {
+    ProgramWriter::new(writer, program, options).write()
 }

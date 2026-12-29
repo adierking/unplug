@@ -346,6 +346,13 @@ pub mod script {
     }
 
     #[derive(Args)]
+    pub struct DisassembleSettings {
+        /// Do not include unused code or data in the output.
+        #[clap(long)]
+        pub no_unused: bool,
+    }
+
+    #[derive(Args)]
     pub struct DisassembleArgs {
         /// Name of the stage to dump
         pub stage: String,
@@ -353,6 +360,9 @@ pub mod script {
         /// Path to the output file
         #[clap(short, value_name("PATH"))]
         pub output: PathBuf,
+
+        #[clap(flatten)]
+        pub settings: DisassembleSettings,
     }
 
     #[derive(Args)]
@@ -360,6 +370,9 @@ pub mod script {
         /// Path to the output directory
         #[clap(short, value_name("PATH"))]
         pub output: PathBuf,
+
+        #[clap(flatten)]
+        pub settings: DisassembleSettings,
     }
 
     #[derive(Args)]
@@ -1590,6 +1603,12 @@ mod tests {
         parse(["script", "disassemble", "foo", "-o", "out"], map, |args| {
             assert_eq!(args.stage, "foo");
             assert_eq!(args.output, Path::new("out"));
+            assert!(!args.settings.no_unused);
+        });
+        parse(["script", "disassemble", "--no-unused", "foo", "-o", "out"], map, |args| {
+            assert_eq!(args.stage, "foo");
+            assert_eq!(args.output, Path::new("out"));
+            assert!(args.settings.no_unused);
         });
     }
 
@@ -1599,6 +1618,11 @@ mod tests {
         let map = mapper!(Command::Script(Subcommand::DisassembleAll(args)) => args);
         parse(["script", "disassemble-all", "-o", "out"], map, |args| {
             assert_eq!(args.output, Path::new("out"));
+            assert!(!args.settings.no_unused);
+        });
+        parse(["script", "disassemble-all", "--no-unused", "-o", "out"], map, |args| {
+            assert_eq!(args.output, Path::new("out"));
+            assert!(args.settings.no_unused);
         });
     }
 

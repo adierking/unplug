@@ -76,6 +76,11 @@ impl<'g> ScriptAnalyzer<'g> {
 
     /// Consumes this `ScriptAnalyzer` and returns a finished analysis.
     pub fn finish(self) -> Analysis {
+        debug!(
+            "Script analysis found {} subroutines and {} definitions",
+            self.subs.len(),
+            self.defs.len()
+        );
         Analysis {
             libs: self.libs,
             subroutines: self.subs.into_iter().map(|(id, sub)| (id, sub.effects)).collect(),
@@ -107,26 +112,12 @@ impl<'g> ScriptAnalyzer<'g> {
         self.defs.iter()
     }
 
-    pub(crate) fn log_stats(&self) {
-        debug!(
-            "Script analysis found {} subroutines and {} definitions",
-            self.subs.len(),
-            self.defs.len()
-        );
-    }
-
-    /// Analyzes the library subroutine `index` starting at `start`.
-    pub fn analyze_lib_subroutine(
-        &mut self,
-        blocks: &[Block],
-        index: usize,
-        start: BlockId,
-    ) -> Result<()> {
+    /// Sets library function `index` to `start`.
+    pub fn set_lib(&mut self, index: usize, start: BlockId) {
         if index >= self.libs.len() {
             self.libs.resize(index + 1, None);
         }
         self.libs[index] = Some(start);
-        self.analyze_subroutine(blocks, start)
     }
 
     /// Analyzes the subroutine starting at `start`.
@@ -446,8 +437,6 @@ mod tests {
             /* 0 */
             Block {
                 next: Some(1.into()),
-                prev: None,
-                offset: None,
                 contents: BlockContents::Code(vec![
                     Command::PushBp,
                     Command::SetSp(Expr::AddressOf(offset1).into()),
@@ -456,12 +445,12 @@ mod tests {
                     Command::PopBp,
                     Command::Return,
                 ]),
+                ..Default::default()
             },
             /* 1 */
             Block {
                 next: Some(2.into()),
                 prev: Some(0.into()),
-                offset: None,
                 contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::from_var(0), Expr::Stack(0)).into(),
                     SetArgs::new(SetExpr::from_var(1), Expr::from_var(0)).into(),
@@ -470,21 +459,21 @@ mod tests {
                         else_target: BlockId::new(3).into(),
                     })),
                 ]),
+                ..Default::default()
             },
             /* 2 */
             Block {
                 next: Some(3.into()),
                 prev: Some(1.into()),
-                offset: None,
                 contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::from_var(1), Expr::AddressOf(offset2)).into(),
                 ]),
+                ..Default::default()
             },
             /* 3 */
             Block {
                 next: None,
                 prev: Some(2.into()),
-                offset: None,
                 contents: BlockContents::Code(vec![
                     Command::Attach(Box::new(AttachArgs {
                         obj: Expr::Imm32(20000),
@@ -492,6 +481,7 @@ mod tests {
                     })),
                     Command::Return,
                 ]),
+                ..Default::default()
             },
         ];
 
@@ -513,8 +503,6 @@ mod tests {
             /* 0 */
             Block {
                 next: Some(1.into()),
-                prev: None,
-                offset: None,
                 contents: BlockContents::Code(vec![
                     Command::PushBp,
                     Command::SetSp(Expr::AddressOf(offset1).into()),
@@ -528,12 +516,12 @@ mod tests {
                     })),
                     Command::Return,
                 ]),
+                ..Default::default()
             },
             /* 1 */
             Block {
                 next: Some(2.into()),
                 prev: Some(0.into()),
-                offset: None,
                 contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::from_var(0), Expr::Stack(0)).into(),
                     SetArgs::new(SetExpr::from_var(1), Expr::from_var(0)).into(),
@@ -542,25 +530,25 @@ mod tests {
                         else_target: BlockId::new(3).into(),
                     })),
                 ]),
+                ..Default::default()
             },
             /* 2 */
             Block {
                 next: Some(3.into()),
                 prev: Some(1.into()),
-                offset: None,
                 contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::from_var(1), Expr::AddressOf(offset2)).into(),
                 ]),
+                ..Default::default()
             },
             /* 3 */
             Block {
-                next: None,
                 prev: Some(2.into()),
-                offset: None,
                 contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::Result1, Expr::from_var(1)).into(),
                     Command::Return,
                 ]),
+                ..Default::default()
             },
         ];
 
@@ -583,8 +571,6 @@ mod tests {
             /* 0 */
             Block {
                 next: Some(1.into()),
-                prev: None,
-                offset: None,
                 contents: BlockContents::Code(vec![
                     Command::Attach(Box::new(AttachArgs {
                         obj: Expr::Imm32(0),
@@ -592,12 +578,12 @@ mod tests {
                     })),
                     Command::Return,
                 ]),
+                ..Default::default()
             },
             /* 1 */
             Block {
                 next: Some(2.into()),
                 prev: Some(0.into()),
-                offset: None,
                 contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::from_var(0), Expr::Stack(0)).into(),
                     SetArgs::new(SetExpr::from_var(1), Expr::from_var(0)).into(),
@@ -606,52 +592,47 @@ mod tests {
                         else_target: BlockId::new(3).into(),
                     })),
                 ]),
+                ..Default::default()
             },
             /* 2 */
             Block {
                 next: Some(3.into()),
                 prev: Some(1.into()),
-                offset: None,
                 contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::from_var(1), Expr::AddressOf(offset3)).into(),
                 ]),
+                ..Default::default()
             },
             /* 3 */
             Block {
                 next: None,
                 prev: Some(2.into()),
-                offset: None,
                 contents: BlockContents::Code(vec![
                     SetArgs::new(SetExpr::Result1, Expr::from_var(1)).into(),
                     Command::Return,
                 ]),
+                ..Default::default()
             },
         ];
 
-        let script_blocks: &[Block] = &[Block {
-            next: None,
-            prev: None,
-            offset: None,
-            contents: BlockContents::Code(vec![
-                Command::PushBp,
-                Command::SetSp(Expr::AddressOf(offset1).into()),
-                Command::Lib(0),
-                Command::PopBp,
-                Command::SetSp(Expr::AddressOf(offset2).into()),
-                Command::SetSp(Expr::Random(Expr::Imm32(1).into()).into()),
-                Command::Lib(1),
-                Command::PopBp,
-                Command::Attach(Box::new(AttachArgs {
-                    obj: Expr::Imm32(20000),
-                    event: Expr::Result1,
-                })),
-                Command::Return,
-            ]),
-        }];
+        let script_blocks: &[Block] = &[Block::with_contents(BlockContents::Code(vec![
+            Command::PushBp,
+            Command::SetSp(Expr::AddressOf(offset1).into()),
+            Command::Lib(0),
+            Command::PopBp,
+            Command::SetSp(Expr::AddressOf(offset2).into()),
+            Command::SetSp(Expr::Random(Expr::Imm32(1).into()).into()),
+            Command::Lib(1),
+            Command::PopBp,
+            Command::Attach(Box::new(AttachArgs { obj: Expr::Imm32(20000), event: Expr::Result1 })),
+            Command::Return,
+        ]))];
 
         let mut lib_analyzer = ScriptAnalyzer::new();
-        lib_analyzer.analyze_lib_subroutine(lib_blocks, 0, BlockId::new(0)).unwrap();
-        lib_analyzer.analyze_lib_subroutine(lib_blocks, 1, BlockId::new(1)).unwrap();
+        lib_analyzer.analyze_subroutine(lib_blocks, BlockId::new(0)).unwrap();
+        lib_analyzer.analyze_subroutine(lib_blocks, BlockId::new(1)).unwrap();
+        lib_analyzer.set_lib(0, BlockId::new(0));
+        lib_analyzer.set_lib(1, BlockId::new(1));
         let lib_analysis = lib_analyzer.finish();
         let mut analyzer = ScriptAnalyzer::with_globals(&lib_analysis);
         analyzer.analyze_subroutine(script_blocks, BlockId::new(0)).unwrap();

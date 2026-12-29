@@ -29,6 +29,9 @@ pub enum Error {
     #[error("ID {0:?} is not mapped to a block")]
     InvalidId(BlockId),
 
+    #[error("cannot split block {0:?} at offset {1:#x}")]
+    CannotSplit(BlockId, u32),
+
     #[error("multiple blocks at offset {0:#x}")]
     MultipleBlocksAtOffset(u32),
 
@@ -37,6 +40,9 @@ pub enum Error {
 
     #[error("block at {0:#x} has an inconsistent type")]
     InconsistentType(u32),
+
+    #[error("offset is past the end of the file: {0:#x}")]
+    OffsetOutOfRange(u32),
 
     #[error("file offset is larger than 32 bits: {0:#x}")]
     OffsetOverflow(u64),
@@ -1073,18 +1079,18 @@ mod tests {
         let inserted = Script::with_blocks(
             vec![
                 Block {
-                    next: None,
                     prev: Some(BlockId::new(1)),
                     offset: Some(600),
                     contents: BlockContents::Code(vec![Command::Return]),
+                    ..Default::default()
                 },
                 Block {
                     next: Some(BlockId::new(0)),
-                    prev: None,
                     offset: Some(500),
                     contents: BlockContents::Code(vec![Command::Goto(Pointer::Block(
                         BlockId::new(0),
                     ))]),
+                    ..Default::default()
                 },
             ],
             Some(BlockId::new(1)),
@@ -1126,15 +1132,15 @@ mod tests {
             vec![
                 Block {
                     next: Some(BlockId::new(1)),
-                    prev: None,
                     offset: Some(500),
                     contents: BlockContents::Empty,
+                    ..Default::default()
                 },
                 Block {
-                    next: None,
                     prev: Some(BlockId::new(0)),
                     offset: Some(400),
                     contents: BlockContents::Empty,
+                    ..Default::default()
                 },
             ],
             Some(BlockId::new(0)),

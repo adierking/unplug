@@ -433,7 +433,7 @@ impl Stage {
         cloned
     }
 
-    pub fn read_from<R: ReadSeek + ?Sized>(mut reader: &mut R, libs: &Libs) -> Result<Self> {
+    pub fn read_from<R: ReadSeek + ?Sized>(reader: &mut R, libs: &Libs) -> Result<Self> {
         let header = Header::read_from(reader)?;
 
         reader.seek(SeekFrom::Start(header.settings_offset as u64))?;
@@ -471,16 +471,20 @@ impl Stage {
         };
 
         let globals = libs.script.analysis().ok_or(Error::MissingGlobals)?;
-        let mut script = ScriptReader::with_globals(&mut reader, globals);
-        let on_prologue = header.on_prologue.map(|o| script.read_event(o.get())).transpose()?;
-        let on_startup = header.on_startup.map(|o| script.read_event(o.get())).transpose()?;
-        let on_dead = header.on_dead.map(|o| script.read_event(o.get())).transpose()?;
-        let on_pose = header.on_pose.map(|o| script.read_event(o.get())).transpose()?;
-        let on_time_cycle = header.on_time_cycle.map(|o| script.read_event(o.get())).transpose()?;
-        let on_time_up = header.on_time_up.map(|o| script.read_event(o.get())).transpose()?;
+        let script_start =
+            reader.stream_position()?.try_into().expect("stage script start offset overflow");
+        let script_end =
+            reader.seek(SeekFrom::End(0))?.try_into().expect("stage script end offset overflow");
+        let mut script = ScriptReader::with_globals(reader, globals, script_start, script_end);
+        let on_prologue = header.on_prologue.map(|o| script.add_event(o.get())).transpose()?;
+        let on_startup = header.on_startup.map(|o| script.add_event(o.get())).transpose()?;
+        let on_dead = header.on_dead.map(|o| script.add_event(o.get())).transpose()?;
+        let on_pose = header.on_pose.map(|o| script.add_event(o.get())).transpose()?;
+        let on_time_cycle = header.on_time_cycle.map(|o| script.add_event(o.get())).transpose()?;
+        let on_time_up = header.on_time_up.map(|o| script.add_event(o.get())).transpose()?;
         for (obj, &event) in objects.iter_mut().zip(&events) {
             if event != 0 {
-                obj.script = Some(script.read_event(event)?);
+                obj.script = Some(script.add_event(event)?);
             }
         }
         Ok(Self {

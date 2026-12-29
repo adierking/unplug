@@ -1,7 +1,7 @@
 use super::opcodes::{Atom, CmdOp, ExprOp, Ggte, MsgOp, OpcodeMap};
 use super::pointer::{Pointer, WritePointer};
 use super::serialize::{Error, EventDeserializer, EventSerializer, Result};
-use crate::common::{CText, ReadFrom, VecText, WriteTo};
+use crate::common::{CText, ReadFrom, ReadSeek, VecText, WriteTo};
 use byteorder::{BE, LE, ReadBytesExt, WriteBytesExt};
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -186,38 +186,33 @@ impl<W: Write + WritePointer + Seek> EventSerializer for BinSerializer<W> {
 }
 
 /// Event deserializer for reading events from .bin files.
-pub struct BinDeserializer<R: Read + Seek> {
-    reader: R,
+pub struct BinDeserializer<'r> {
+    reader: Box<dyn ReadSeek + 'r>,
     command: Option<CmdOp>,
     variadic: Option<VariadicType>,
     expr_level: usize,
 }
 
-impl<R: Read + Seek> BinDeserializer<R> {
+impl<'r> BinDeserializer<'r> {
     /// Creates a new `BinDeserializer` which wraps `reader`.
-    pub fn new(reader: R) -> Self {
-        Self { reader, command: None, variadic: None, expr_level: 0 }
-    }
-
-    /// Consumes the deserializer, returning the inner reader.
-    pub fn into_inner(self) -> R {
-        self.reader
+    pub fn new(reader: impl ReadSeek + 'r) -> Self {
+        Self { reader: Box::from(reader), command: None, variadic: None, expr_level: 0 }
     }
 
     /// Deserializes an immediate value expression. Fails with `ExpectedImmediate` if the expression
     /// is not an immediate value.
     fn deserialize_imm_expr(&mut self) -> Result<i32> {
-        let value = match self.begin_expr()? {
-            ExprOp::Imm16 => self.deserialize_i16()?.into(),
-            ExprOp::Imm32 => self.deserialize_i32()?,
-            expr => return Err(Error::ExpectedImmediate(expr)),
-        };
+        let expr = self.begin_expr()?;
         self.end_expr()?;
-        Ok(value)
+        match expr {
+            ExprOp::Imm16 => Ok(self.deserialize_i16()?.into()),
+            ExprOp::Imm32 => self.deserialize_i32(),
+            expr => Err(Error::ExpectedImmediate(expr)),
+        }
     }
 }
 
-impl<R: Read + Seek> EventDeserializer for BinDeserializer<R> {
+impl EventDeserializer for BinDeserializer<'_> {
     fn deserialize_i8(&mut self) -> Result<i8> {
         Ok(self.reader.read_i8()?)
     }
@@ -283,6 +278,7 @@ impl<R: Read + Seek> EventDeserializer for BinDeserializer<R> {
     }
 
     fn begin_command(&mut self) -> Result<CmdOp> {
+        assert!(self.expr_level == 0, "Unbalanced expression level: {}", self.expr_level);
         let opcode = self.reader.read_u8()?;
         let command = Ggte::get(opcode).map_err(Error::UnrecognizedCommand)?;
         self.command = Some(command);
@@ -386,5 +382,17 @@ impl<R: Read + Seek> EventDeserializer for BinDeserializer<R> {
     fn deserialize_msg_char(&mut self) -> Result<MsgOp> {
         let b = self.reader.read_u8()?;
         Ggte::get(b).map_err(|b| Error::UnrecognizedMsgChar(b as u16))
+    }
+}
+
+impl Read for BinDeserializer<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl Seek for BinDeserializer<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.reader.seek(pos)
     }
 }

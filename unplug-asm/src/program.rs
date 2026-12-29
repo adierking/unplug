@@ -352,6 +352,8 @@ bitflags! {
         const SUBROUTINE = 1 << 0;
         /// The block is associated with at least one entry point.
         const ENTRY_POINT = 1 << 1;
+        /// The block is not reachable from any entry point.
+        const UNUSED = 1 << 2;
     }
 }
 

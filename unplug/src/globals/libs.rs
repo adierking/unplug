@@ -41,12 +41,16 @@ pub struct Libs {
 
 impl<R: ReadSeek + ?Sized> ReadFrom<R> for Libs {
     type Error = Error;
-    fn read_from(mut reader: &mut R) -> Result<Self> {
+    fn read_from(reader: &mut R) -> Result<Self> {
         let table = LibTable::read_from(reader)?;
         let mut entry_points = Vec::with_capacity(NUM_LIBS);
-        let mut script_reader = ScriptReader::new(&mut reader);
+        let script_start =
+            reader.stream_position()?.try_into().expect("globals script start offset overflow");
+        let script_end =
+            reader.seek(SeekFrom::End(0))?.try_into().expect("globals script end offset overflow");
+        let mut script_reader = ScriptReader::new(reader, script_start, script_end);
         for (i, offset) in table.entry_points.into_iter().enumerate() {
-            let id = script_reader.read_lib(i, offset)?;
+            let id = script_reader.add_lib(i, offset)?;
             entry_points.push(id);
         }
         let script = script_reader.finish()?;

@@ -24,9 +24,14 @@ use unplug_asm::lexer::Lexer;
 use unplug_asm::parser::Parser;
 use unplug_asm::program::Target;
 use unplug_asm::span::Spanned;
+use unplug_asm::writer::Options as WriterOptions;
 
 const GLOBALS_NAME: &str = "globals";
 const SCRIPT_EXTENSION: &str = "us";
+
+fn make_writer_options(settings: &DisassembleSettings) -> WriterOptions {
+    WriterOptions { include_unused: !settings.no_unused }
+}
 
 /// The `script disassemble` CLI command.
 fn command_disassemble(ctx: Context, args: DisassembleArgs) -> Result<()> {
@@ -42,7 +47,8 @@ fn command_disassemble(ctx: Context, args: DisassembleArgs) -> Result<()> {
     let stage = ctx.read_stage_file(&libs, &file)?;
     let name = info.name.rsplit_once('.').unwrap_or((&info.name, "")).0;
     let program = asm::disassemble_stage(&stage, name)?;
-    asm::write_program(&program, out)?;
+    let options = make_writer_options(&args.settings);
+    asm::write_program_with_options(&program, out, options)?;
     Ok(())
 }
 
@@ -70,7 +76,8 @@ pub fn command_disassemble_all(ctx: Context, args: DisassembleAllArgs) -> Result
     let libs_out = Path::join(&args.output, format!("{}.{}", GLOBALS_NAME, SCRIPT_EXTENSION));
     let libs_writer = BufWriter::new(File::create(libs_out)?);
     let libs_program = asm::disassemble_globals(&libs)?;
-    asm::write_program(&libs_program, libs_writer)?;
+    let options = make_writer_options(&args.settings);
+    asm::write_program_with_options(&libs_program, libs_writer, options.clone())?;
 
     for id in StageId::iter() {
         let out_name = stage_filename(id);
@@ -79,7 +86,7 @@ pub fn command_disassemble_all(ctx: Context, args: DisassembleAllArgs) -> Result
         let out_path = Path::join(&args.output, out_name);
         let writer = BufWriter::new(File::create(out_path)?);
         let program = asm::disassemble_stage(&stage, id.name())?;
-        asm::write_program(&program, writer)?;
+        asm::write_program_with_options(&program, writer, options.clone())?;
     }
     Ok(())
 }

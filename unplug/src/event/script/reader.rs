@@ -1,8 +1,8 @@
 use super::{Error, Result, Script};
-use crate::common::ReadSeek;
+use crate::common::{ReadSeek, VecText};
 use crate::event::analysis::{Analysis, ArrayKind, ScriptAnalyzer, ValueKind};
 use crate::event::bin::BinDeserializer;
-use crate::event::block::{Block, BlockContents};
+use crate::event::block::{Block, BlockContents, BlockHints};
 use crate::event::block_id::BlockId;
 use crate::event::command::{self, Command};
 use crate::event::expr::{ObjBone, ObjPair};
@@ -10,250 +10,393 @@ use crate::event::pointer::Pointer;
 use crate::event::serialize::{self, DeserializeEvent, EventDeserializer};
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::TryInto;
-use std::io::SeekFrom;
-use tracing::{debug, error, trace};
+use std::io::{Seek, SeekFrom};
+use std::mem;
+use tracing::{debug, trace};
 
-/// The kind of data in a data block.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum DataType {
+/// The kind of data in a block.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+enum BlockKind {
+    #[default]
+    Unassigned,
+    Code,
     Array(ArrayKind),
     ObjBone,
     ObjPair,
     String,
 }
 
-/// Describes the layout of a block in the bytecode file.
-enum BlockLayout {
-    Code(CodeLayout),
-    Data(DataLayout),
-}
-
-impl BlockLayout {
-    /// Gets the block's offset.
-    fn offset(&self) -> u32 {
-        match self {
-            Self::Code(code) => code.start_offset,
-            Self::Data(data) => data.start_offset,
-        }
+impl BlockKind {
+    /// Returns true if this is `BlockKind::Unassigned`.
+    #[must_use]
+    fn is_unassigned(&self) -> bool {
+        matches!(self, Self::Unassigned)
     }
 
-    /// Returns whether this is a code block.
+    /// Returns true if this is a code block.
+    #[must_use]
     fn is_code(&self) -> bool {
-        matches!(self, Self::Code(_))
+        matches!(self, Self::Code)
     }
 
-    /// Returns whether this is a data block.
-    fn is_data(&self) -> bool {
-        matches!(self, Self::Data(_))
-    }
-
-    /// If this layout is for a code block, returns a mutable reference to the `CodeLayout`.
-    fn code_mut(&mut self) -> Option<&mut CodeLayout> {
-        match self {
-            Self::Code(c) => Some(c),
-            _ => None,
-        }
-    }
-}
-
-/// Describes the layout of a code block in the bytecode file.
-struct CodeLayout {
-    /// The offset of the first command in the block.
-    start_offset: u32,
-    /// The offset past the last command in the block.
-    end_offset: u32,
-    /// The offset of each command in the block.
-    command_offsets: Vec<u32>,
-}
-
-/// Describes the layout of a data block in the bytecode file.
-struct DataLayout {
-    /// The offset of the data.
-    start_offset: u32,
-    /// The data's type.
-    ty: DataType,
-}
-
-impl DataLayout {
-    /// Updates the type of the layout based on a new reference to the data.
-    /// Returns `false` if the hint is not compatible with the current type.
-    fn add_type_hint(&mut self, hint: &DataType) -> bool {
-        if self.ty == *hint {
-            true
-        } else if let (DataType::Array(current), DataType::Array(new)) = (&self.ty, &hint) {
-            if current.element_size() == 4 && new.is_pointer() {
-                // Any 4-byte array type can be upgraded to a pointer array
-                self.ty = hint.clone();
-                true
+    /// Merges this type with another one if it is compatible and returns the new type.
+    /// Returns `None` if the types are incompatible.
+    #[must_use]
+    fn merge(&self, other: Self) -> Option<Self> {
+        if *self == other || self.is_unassigned() {
+            Some(other)
+        } else if other.is_unassigned() {
+            Some(self.clone())
+        } else if let (Self::Array(this_array), Self::Array(other_array)) = (self, other) {
+            if other_array.is_pointer() || other_array.element_size() > this_array.element_size() {
+                Some(Self::Array(other_array))
             } else {
-                // Don't downgrade from pointers to another type
-                current.is_pointer() && new.element_size() == 4
+                Some(Self::Array(this_array.clone()))
             }
         } else {
-            false
+            None
         }
     }
+}
+
+/// Describes the layout of a block of data in a script.
+struct BlockLayout {
+    /// The kind of data in the block.
+    kind: BlockKind,
+    /// The offset of the first value in the block.
+    start_offset: u32,
+    /// The offset past the last value in the block, or `None` if unknown.
+    end_offset: u32,
+    /// The offset of each value in the block.
+    value_offsets: Vec<u32>,
+    /// False if the block has not been queued for analysis yet.
+    analyzed: bool,
 }
 
 /// Reads event commands and builds a `Script` from them.
 pub struct ScriptReader<'r, 'g> {
-    // This is intentionally a trait object to only instantiate each of the various `ReadFrom<R>`
-    // implementations once.
-    reader: &'r mut dyn ReadSeek,
+    /// The underlying deserializer.
+    deserializer: BinDeserializer<'r>,
+    /// The analyzer used to find references in code.
+    analyzer: ScriptAnalyzer<'g>,
     /// The blocks in the tree. IDs refer to this list.
     blocks: Vec<Block>,
-    /// The ID of the first block in the script, if any.
-    first_block: Option<BlockId>,
     /// The layout of each block. Runs parallel to `blocks`, so IDs can refer to this list too.
     layouts: Vec<BlockLayout>,
     /// The IDs of blocks in the tree ordered by offset.
     offset_map: BTreeMap<u32, BlockId>,
-    /// A queue of pending code block offsets to read.
-    code_offset_queue: VecDeque<u32>,
-    /// The script analyzer.
-    analyzer: ScriptAnalyzer<'g>,
+    /// A queue of subroutines that need to be analyzed.
+    analysis_queue: VecDeque<BlockId>,
+    /// The index of the first unread code block.
+    current_code_block: usize,
+    /// The index of the first unread pointer block.
+    current_ptr_block: usize,
 }
 
 impl<'r, 'g> ScriptReader<'r, 'g> {
     /// Constructs a new `ScriptReader` which wraps a reader.
-    pub fn new(reader: &'r mut dyn ReadSeek) -> Self {
-        Self::with_analyzer(reader, ScriptAnalyzer::new())
+    /// Script data starts at `start_offset` and goes until `end_offset` (exclusive).
+    pub fn new(reader: impl ReadSeek + 'r, start_offset: u32, end_offset: u32) -> Self {
+        Self::new_impl(
+            BinDeserializer::new(reader),
+            ScriptAnalyzer::new(),
+            start_offset,
+            end_offset,
+        )
     }
 
     /// Constructs a new `ScriptReader` which is aware of library function side-effects.
     /// This is required in order to support scripts which use the `lib` command.
-    pub fn with_globals(reader: &'r mut dyn ReadSeek, globals: &'g Analysis) -> Self {
-        Self::with_analyzer(reader, ScriptAnalyzer::with_globals(globals))
+    /// Script data starts at `start_offset` and goes until `end_offset` (exclusive).
+    pub fn with_globals(
+        reader: impl ReadSeek + 'r,
+        globals: &'g Analysis,
+        start_offset: u32,
+        end_offset: u32,
+    ) -> Self {
+        Self::new_impl(
+            BinDeserializer::new(reader),
+            ScriptAnalyzer::with_globals(globals),
+            start_offset,
+            end_offset,
+        )
     }
 
-    fn with_analyzer(reader: &'r mut dyn ReadSeek, analyzer: ScriptAnalyzer<'g>) -> Self {
-        Self {
-            reader,
+    fn new_impl(
+        deserializer: BinDeserializer<'r>,
+        analyzer: ScriptAnalyzer<'g>,
+        start_offset: u32,
+        end_offset: u32,
+    ) -> Self {
+        let mut result = Self {
+            deserializer,
+            analyzer,
             blocks: vec![],
-            first_block: None,
             layouts: vec![],
             offset_map: BTreeMap::new(),
-            code_offset_queue: VecDeque::new(),
-            analyzer,
+            analysis_queue: VecDeque::new(),
+            current_code_block: 0,
+            current_ptr_block: 0,
+        };
+        if end_offset > start_offset {
+            // Insert a block covering the entire file. As we read new blocks, we will split them
+            // off from this one so that every byte in the file is covered by a block.
+            result.blocks.push(Block::with_offset_and_contents(start_offset, BlockContents::Empty));
+            result.layouts.push(BlockLayout {
+                kind: BlockKind::Unassigned,
+                start_offset,
+                end_offset,
+                value_offsets: vec![],
+                analyzed: false,
+            });
+            result.offset_map.insert(start_offset, BlockId::new(0));
         }
+        result
     }
 
-    /// Reads commands from a library script starting at `start_offset` and returns the `BlockId` if
-    /// successful.
-    pub fn read_lib(&mut self, index: usize, start_offset: u32) -> Result<BlockId> {
-        let block = self.read_event(start_offset)?;
-        self.analyzer.analyze_lib_subroutine(&self.blocks, index, block)?;
-        Ok(block)
+    /// Queues reading a library script starting at `start_offset` and returns the `BlockId`.
+    /// Fails if the offset is outside the bounds of the script.
+    pub fn add_lib(&mut self, index: usize, start_offset: u32) -> Result<BlockId> {
+        let block_id = self.add_event(start_offset)?;
+        self.analyzer.set_lib(index, block_id);
+        trace!("Added lib {index} at {start_offset:#x}");
+        Ok(block_id)
     }
 
-    /// Reads commands from an event script starting at `start_offset` and returns the `BlockId` if
-    /// successful.
-    pub fn read_event(&mut self, start_offset: u32) -> Result<BlockId> {
-        if let Some(&block) = self.offset_map.get(&start_offset) {
-            return Ok(block);
+    /// Queues reading an event script starting at `start_offset` and returns the `BlockId`.
+    /// Fails if the offset is outside the bounds of the script.
+    pub fn add_event(&mut self, start_offset: u32) -> Result<BlockId> {
+        let block_id = self.split(start_offset, BlockKind::Code)?;
+        let layout = block_id.get_mut(&mut self.layouts);
+        if !layout.analyzed {
+            self.analysis_queue.push_back(block_id);
+            layout.analyzed = true;
         }
-
-        // The game doesn't store any information about how large an event is, so we have to read it
-        // in blocks and analyze the control flow. Start by reading the first block, which we know
-        // for sure is a code block, and then keep analyzing and reading new blocks we discover.
-        trace!("Reading entry point at {:#x}", start_offset);
-        let entry_block = self.read_all_code(start_offset)?;
-        self.resolve_edges(entry_block);
-
-        // Use the analyzer to find all of the data that the code references.
-        self.analyzer.analyze_subroutine(&self.blocks, entry_block)?;
-        let mut references = self.analyzer.find_references(entry_block);
-        // References must be sorted to make the block order deterministic
-        references.sort_unstable_by_key(|(_, ptr)| *ptr);
-        for (kind, ptr) in references {
-            self.process_reference(kind, ptr)?;
-        }
-        Ok(entry_block)
+        Ok(block_id)
     }
 
     /// Finishes reading events and constructs the final script data.
     pub fn finish(mut self) -> Result<Script> {
-        let file_size = self.reader.seek(SeekFrom::End(0))? as u32;
-        self.read_pointer_arrays(file_size)?;
-        self.read_data(file_size)?;
-        self.analyzer.log_stats();
+        // Starting with known code locations helps us find more code and data, and pointer arrays
+        // referenced by the code help us find even more things. Keep going and checking every
+        // unread block until we have exhausted all of our ways to find references.
+        while self.current_code_block < self.blocks.len()
+            && self.current_ptr_block < self.blocks.len()
+        {
+            self.read_all_code()?;
+            self.read_all_pointer_arrays()?;
+        }
+
+        // Read data blocks at the end now that we can guess how large they are.
+        self.read_all_data()?;
+
         let analysis = self.analyzer.finish();
         debug!("Read {} script blocks", self.blocks.len());
-        Script::with_blocks_and_analysis(self.blocks, self.first_block, analysis)
+        let first_block = if !self.blocks.is_empty() { Some(BlockId::new(0)) } else { None };
+        Script::with_blocks_and_analysis(self.blocks, first_block, analysis)
     }
 
-    /// Insert a block into the script and return its ID.
-    fn insert(&mut self, contents: BlockContents, layout: BlockLayout) -> BlockId {
-        let id = self.next_id();
-        let offset = layout.offset();
-        let mut block = Block::with_offset_and_contents(offset, contents);
+    /// Reads all code blocks until there are no more left.
+    fn read_all_code(&mut self) -> Result<()> {
+        let mut analysis_queue = VecDeque::new();
+        while self.current_code_block < self.blocks.len() {
+            // Check if any new blocks are code blocks and read as many as possible.
+            while self.current_code_block < self.blocks.len() {
+                let block_id = BlockId::new(self.current_code_block);
+                self.current_code_block += 1;
+                let layout = block_id.get(&self.layouts);
+                if layout.value_offsets.is_empty() && layout.kind.is_code() {
+                    self.read_block(block_id, Self::read_command)?;
+                }
+            }
 
-        // Keep the block linked list in order by offset.
-        let before_id = self.offset_map.range(..offset).next_back().map(|(_, &b)| b);
-        if let Some(before_id) = before_id {
-            let before = before_id.get_mut(&mut self.blocks);
-            block.next = before.next;
-            before.next = Some(id);
-        } else {
-            block.next = self.first_block;
-            self.first_block = Some(id);
+            // Swap the analysis queue with our temporary one so that we only analyze subroutines we
+            // already read.
+            mem::swap(&mut self.analysis_queue, &mut analysis_queue);
+            while let Some(block_id) = analysis_queue.pop_front() {
+                self.analyzer.analyze_subroutine(&self.blocks, block_id)?;
+                let mut references = self.analyzer.find_references(block_id);
+                // References must be sorted to make the block order deterministic.
+                references.sort_unstable_by_key(|(_, ptr)| *ptr);
+                for (kind, ptr) in references {
+                    self.process_reference(kind, ptr)?;
+                }
+            }
         }
-
-        self.blocks.push(block);
-        self.layouts.push(layout);
-        self.offset_map.insert(offset, id);
-        id
+        Ok(())
     }
 
-    /// Gets the ID of the next block that will be created.
-    fn next_id(&self) -> BlockId {
-        assert!(self.blocks.len() == self.layouts.len());
-        self.blocks.len().into()
-    }
-
-    /// Returns a `(before, middle, after)` tuple of the blocks before, at, and after `offset`.
-    fn surrounding(&self, offset: u32) -> (Option<BlockId>, Option<BlockId>, Option<BlockId>) {
-        let mut before_range = self.offset_map.range(..offset);
-        let mut after_range = self.offset_map.range(offset..);
-        let before = before_range.next_back().map(|(_, &v)| v);
-        let after1 = after_range.next().map(|(_, &v)| v);
-        let after2 = after_range.next().map(|(_, &v)| v);
-        if after1.is_some() && after1.unwrap().get(&self.layouts).offset() == offset {
-            (before, after1, after2)
-        } else {
-            (before, None, after1)
+    /// Reads all pointer array blocks until there are no more left.
+    fn read_all_pointer_arrays(&mut self) -> Result<()> {
+        while self.current_ptr_block < self.blocks.len() {
+            let block_id = BlockId::new(self.current_ptr_block);
+            self.current_ptr_block += 1;
+            let kind = {
+                let layout = block_id.get(&self.layouts);
+                if !layout.value_offsets.is_empty() {
+                    continue;
+                }
+                match &layout.kind {
+                    BlockKind::Array(ArrayKind::Pointer(kind)) => (**kind).clone(),
+                    _ => continue,
+                }
+            };
+            self.read_block(block_id, |this, pointers, _offset| {
+                this.read_pointer(pointers, kind.clone())
+            })?;
         }
+        Ok(())
     }
 
-    /// Splits a code block into a new block starting at `offset`.
-    fn split(&mut self, id: BlockId, offset: u32) -> BlockId {
-        let new_id = self.next_id();
-        let commands = id
-            .get_mut(&mut self.blocks)
-            .commands_mut()
-            .expect("Attempted to split a non-code block");
-        let layout =
-            id.get_mut(&mut self.layouts).code_mut().expect("Attempted to split a non-code layout");
+    /// Reads all data blocks until there are no more left.
+    fn read_all_data(&mut self) -> Result<()> {
+        let mut current = 0;
+        while current < self.blocks.len() {
+            let block_id = BlockId::new(current);
+            current += 1;
+            let kind = {
+                let layout = block_id.get(&self.layouts);
+                if !layout.value_offsets.is_empty() {
+                    continue;
+                }
+                layout.kind.clone()
+            };
+            match kind {
+                BlockKind::ObjBone => self.read_simple_block::<ObjBone>(block_id)?,
+                BlockKind::ObjPair => self.read_simple_block::<ObjPair>(block_id)?,
+                BlockKind::String => self.read_simple_block::<VecText>(block_id)?,
+                BlockKind::Array(ArrayKind::U8) => self.read_array::<u8>(block_id)?,
+                BlockKind::Array(ArrayKind::I8) => self.read_array::<i8>(block_id)?,
+                BlockKind::Array(ArrayKind::U16) => self.read_array::<u16>(block_id)?,
+                BlockKind::Array(ArrayKind::I16) => self.read_array::<i16>(block_id)?,
+                BlockKind::Array(ArrayKind::U32) => self.read_array::<u32>(block_id)?,
+                BlockKind::Array(ArrayKind::I32) => self.read_array::<i32>(block_id)?,
+                BlockKind::Unassigned => {
+                    self.read_array::<u8>(block_id)?;
+                    block_id.get_mut(&mut self.blocks).hints.insert(BlockHints::UNUSED);
+                }
+                BlockKind::Code | BlockKind::Array(ArrayKind::Pointer(_)) => (),
+            }
+        }
+        Ok(())
+    }
 
-        assert!(offset > layout.start_offset);
-        assert!(offset < layout.end_offset);
-        assert!(layout.command_offsets.len() == commands.len());
+    /// Reads a command from the deserializer and appends it to `commands`. Returns true if more
+    /// commands should be read, false if this should be the last command in the block.
+    fn read_command(&mut self, commands: &mut Vec<Command>, offset: u32) -> Result<bool> {
+        let mut command = match Command::deserialize(&mut self.deserializer) {
+            Ok(c) => c,
+            Err(e) if Self::is_known_error(&e, offset) => {
+                debug!("Ignoring block with known invalid code at {:#x}", offset);
+                Command::Abort
+            }
+            Err(e) => return Err(Error::ReadCommand { source: e.into(), offset }),
+        };
+        // Split new blocks for any edges and convert control flow targets to block IDs for the
+        // analyzer.
+        let keep_going = if let Some(target) = command.goto_target_mut() {
+            // A goto command ends the block and jumps to the offset given in the command.
+            let offset = target.offset().expect("Goto target is not an offset");
+            *target = self.split(offset, BlockKind::Code)?.into();
+            false
+        } else if let Some(args) = command.if_args_mut() {
+            // A conditional ends the block and either continues execution or branches.
+            let next_offset = self.offset()?;
+            let else_offset = args.else_target.offset().expect("Else target is not an offset");
+            self.split(next_offset, BlockKind::Code)?;
+            args.else_target = self.split(else_offset, BlockKind::Code)?.into();
+            false
+        } else if let Command::Run(target) = &mut command {
+            // Subroutine calls mark new blocks but do not end the current block.
+            let offset = target.offset().expect("Run target is not an offset");
+            *target = self.add_event(offset)?.into();
+            true
+        } else if let Command::Abort | Command::Return = command {
+            // Abort and return end the block.
+            false
+        } else {
+            true
+        };
+        commands.push(command);
+        Ok(keep_going)
+    }
 
-        let end_offset = layout.end_offset;
-        layout.end_offset = offset;
+    fn read_pointer(&mut self, pointers: &mut Vec<Pointer>, kind: ValueKind) -> Result<bool> {
+        let pointer = self.deserializer.deserialize_pointer()?;
+        pointers.push(pointer);
+        let offset = pointer.offset().expect("Pointer is not an offset");
+        if offset >= self.layouts[0].start_offset {
+            self.process_reference(kind, pointer)?;
+        }
+        // Stop if the pointer is null.
+        Ok(!pointer.is_zero())
+    }
 
-        let split_index = layout.command_offsets.binary_search(&offset).unwrap();
-        let new_commands = commands.split_off(split_index);
-        let new_command_offsets = layout.command_offsets.split_off(split_index);
+    fn read_array<V>(&mut self, block_id: BlockId) -> Result<()>
+    where
+        V: DeserializeEvent,
+        Vec<V>: Into<BlockContents>,
+        Error: From<V::Error>,
+    {
+        self.read_block(block_id, |this, values: &mut Vec<V>, _offset| {
+            values.push(V::deserialize(&mut this.deserializer)?);
+            Ok(true)
+        })
+    }
 
-        let new_layout = BlockLayout::Code(CodeLayout {
-            start_offset: offset,
-            end_offset,
-            command_offsets: new_command_offsets,
-        });
-        let actual_new_id = self.insert(BlockContents::Code(new_commands), new_layout);
-        assert!(actual_new_id == new_id);
-        actual_new_id
+    fn read_simple_block<V>(&mut self, block_id: BlockId) -> Result<()>
+    where
+        V: DeserializeEvent + Into<BlockContents> + Default,
+        Error: From<V::Error>,
+    {
+        self.read_block(block_id, |this, value: &mut V, _offset| {
+            *value = V::deserialize(&mut this.deserializer)?;
+            Ok(false)
+        })
+    }
+
+    /// Reads into an existing block by calling `read` in a loop until it returns false or the end
+    /// of the block is reached.
+    fn read_block<R, V>(&mut self, block_id: BlockId, mut read: R) -> Result<()>
+    where
+        R: FnMut(&mut Self, &mut V, u32) -> Result<bool>,
+        V: Default + Into<BlockContents>,
+    {
+        if block_id.get(&self.blocks).is_empty() {
+            let mut contents = V::default();
+            self.read_block_impl(block_id, &mut |this, offset| read(this, &mut contents, offset))?;
+            block_id.get_mut(&mut self.blocks).contents = contents.into();
+        }
+        Ok(())
+    }
+
+    fn read_block_impl(
+        &mut self,
+        block_id: BlockId,
+        read: &mut dyn FnMut(&mut Self, u32) -> Result<bool>,
+    ) -> Result<()> {
+        let (mut offset, end_offset) = {
+            let layout = block_id.get(&self.layouts);
+            trace!(
+                "Reading {:?} at {:#x}-{:#x}",
+                layout.kind, layout.start_offset, layout.end_offset
+            );
+            (layout.start_offset, layout.end_offset)
+        };
+        self.deserializer.seek(SeekFrom::Start(offset.into()))?;
+        let mut offsets = vec![];
+        let mut keep_going = true;
+        while keep_going && offset < end_offset {
+            keep_going = read(self, offset)?;
+            offsets.push(offset);
+            offset = self.offset()?;
+        }
+        if offset < end_offset {
+            // Shrink this block to where we stopped reading.
+            self.split(offset, BlockKind::Unassigned)?;
+        }
+        block_id.get_mut(&mut self.layouts).value_offsets = offsets;
+        Ok(())
     }
 
     /// Processes a block referenced by another block.
@@ -265,305 +408,113 @@ impl<'r, 'g> ScriptReader<'r, 'g> {
         if ptr.is_in_header() {
             return Ok(());
         }
-        let offset = ptr.offset().unwrap();
+        let offset = ptr.offset().expect("Reference is not an offset");
         match kind {
-            ValueKind::Event => {
-                self.read_event(offset)?;
-            }
-            ValueKind::Array(kind) => self.add_data(offset, DataType::Array(kind))?,
-            ValueKind::String => self.add_data(offset, DataType::String)?,
-            ValueKind::ObjBone => self.add_data(offset, DataType::ObjBone)?,
-            ValueKind::ObjPair => self.add_data(offset, DataType::ObjPair)?,
-        }
+            ValueKind::Event => self.add_event(offset)?,
+            ValueKind::Array(kind) => self.split(offset, BlockKind::Array(kind))?,
+            ValueKind::String => self.split(offset, BlockKind::String)?,
+            ValueKind::ObjBone => self.split(offset, BlockKind::ObjBone)?,
+            ValueKind::ObjPair => self.split(offset, BlockKind::ObjPair)?,
+        };
         Ok(())
     }
 
-    /// Reads all code blocks immediately reachable from `start_offset` and returns the ID of the head.
-    fn read_all_code(&mut self, start_offset: u32) -> Result<BlockId> {
-        self.code_offset_queue.push_back(start_offset);
-        while let Some(offset) = self.code_offset_queue.pop_front() {
-            let (before, middle, after) = self.surrounding(offset);
-            if let Some(middle_id) = middle {
-                // There is already a block at this offset. We can skip, but make sure this is actually
-                // a code block.
-                let middle_layout = middle_id.get(&self.layouts);
-                if !middle_layout.is_code() {
-                    error!("Block at {:#x} is not a code block", offset);
-                    return Err(Error::InconsistentType(offset));
-                }
-                continue;
-            }
-
-            // If there is a block before this offset, it may already have the commands we want to put
-            // in this block. Check if the current offset is inside the block, and if so, split it into
-            // two separate blocks.
-            if let Some(before_id) = before {
-                let before_layout = before_id.get(&self.layouts);
-                if let BlockLayout::Code(code) = before_layout
-                    && offset < code.end_offset
-                {
-                    self.split(before_id, offset);
-                    continue;
-                }
-            }
-
-            // Read a new block up until the start of the next block (if any)
-            let end_offset = after.map_or(u32::MAX, |i| i.get(&self.layouts).offset());
-            self.reader.seek(SeekFrom::Start(offset as u64))?;
-            self.read_code(end_offset)?;
-        }
-        Ok(*self.offset_map.get(&start_offset).expect("No block read at the start offset"))
-    }
-
-    /// Reads commands into a new code block up until `end_offset` or a branch.
-    /// Offsets of blocks to read next are appended to the `code_offset_block` queue.
-    /// Returns the ID of the new block.
-    fn read_code(&mut self, end_offset: u32) -> Result<BlockId> {
-        let mut commands = vec![];
-        let mut command_offsets = vec![];
-
-        let start_offset: u32 =
-            self.reader.stream_position()?.try_into().expect("File offset overflow");
-        let mut offset = start_offset;
-        loop {
-            if offset >= end_offset {
-                self.code_offset_queue.push_back(end_offset);
-                break;
-            }
-
-            let mut de = BinDeserializer::new(&mut self.reader);
-            let command = match Command::deserialize(&mut de) {
-                Ok(c) => c,
-                Err(source) if Self::is_known_error(&source, offset) => {
-                    debug!("Ignoring block with known invalid code at {:#x}", offset);
-                    Command::Abort
-                }
-                Err(source) => return Err(Error::ReadCommand { source: source.into(), offset }),
-            };
-            commands.push(command);
-            command_offsets.push(offset);
-
-            offset = self.reader.stream_position()?.try_into().expect("File offset overflow");
-
-            let command = commands.last().unwrap();
-            if let Some(Pointer::Offset(goto_offset)) = command.goto_target() {
-                // A goto command ends the block and jumps to the offset given in the command
-                self.code_offset_queue.push_back(*goto_offset);
-                break;
-            } else if let Some(args) = command.if_args() {
-                // A conditional ends the block and either continues execution or branches
-                self.code_offset_queue.push_back(offset);
-                self.code_offset_queue
-                    .push_back(args.else_target.offset().expect("Expected an offset"));
-                break;
-            } else if command.is_control_flow() {
-                // Other control commands (break, return) end the block and do not branch
-                break;
-            }
-        }
-
-        // Push subroutine calls onto the queue after the direct descendants.
-        for command in &commands {
-            if let Command::Run(Pointer::Offset(offset)) = *command {
-                self.code_offset_queue.push_back(offset);
-            }
-        }
-
-        let layout =
-            BlockLayout::Code(CodeLayout { start_offset, end_offset: offset, command_offsets });
-        Ok(self.insert(commands.into(), layout))
-    }
-
-    fn add_data(&mut self, offset: u32, ty: DataType) -> Result<()> {
-        if let Some(&block_id) = self.offset_map.get(&offset) {
-            let layout = block_id.get_mut(&mut self.layouts);
-            match layout {
-                BlockLayout::Code(_) => {
-                    error!(
-                        "Block type mismatch at {:#x}: already read as code but requested as {:?}",
-                        offset, ty
-                    );
-                    return Err(Error::InconsistentType(offset));
-                }
-                BlockLayout::Data(data) => {
-                    if !data.add_type_hint(&ty) {
-                        error!(
-                            "Block type mismatch at {:#x}: already read as {:?} but requested as {:?}",
-                            offset, data.ty, ty
-                        );
-                        return Err(Error::InconsistentType(offset));
-                    }
-                }
-            }
-        } else {
-            let layout = BlockLayout::Data(DataLayout { start_offset: offset, ty });
-            self.insert(BlockContents::Empty, layout);
-        }
-        Ok(())
-    }
-
-    /// Resolves block edges from file offsets to block IDs.
-    fn resolve_edges(&mut self, start: BlockId) {
-        for block in &mut self.blocks[start.index()..] {
-            if let Some(commands) = block.commands_mut() {
-                for command in commands.iter_mut() {
-                    if let Command::Run(target) = command
-                        && let Pointer::Offset(offset) = target
-                    {
-                        *target = self.offset_map[offset].into();
-                    }
-                }
-
-                let last = commands.last_mut().unwrap();
-                if let Some(pointer) = last.goto_target_mut()
-                    && let Pointer::Offset(offset) = pointer
-                {
-                    *pointer = self.offset_map[offset].into();
-                } else if let Some(args) = last.if_args_mut()
-                    && let Pointer::Offset(offset) = args.else_target
-                {
-                    args.else_target = self.offset_map[&offset].into();
-                }
-            }
-        }
-    }
-
-    /// Reads the data block pointers out of each pointer array.
-    fn read_pointer_arrays(&mut self, file_size: u32) -> Result<()> {
-        struct PendingArray {
-            block_id: BlockId,
-            offset: u32,
-            element_kind: ValueKind,
-        }
-
-        // The game generally only uses arrays of arrays, but for correctness purposes we support
-        // arrays being able to point to anything, including other pointer arrays. Keep looping
-        // until there are no more new data blocks to process.
-        let mut start = 0;
-        let mut queue = vec![];
-        while start < self.layouts.len() {
-            queue.clear();
-            trace!("Searching for pointer arrays starting at {}", start);
-            for (index, layout) in self.layouts[start..].iter().enumerate() {
-                if let BlockLayout::Data(data) = layout
-                    && let DataType::Array(ArrayKind::Pointer(kind)) = &data.ty
-                {
-                    queue.push(PendingArray {
-                        block_id: index.into(),
-                        offset: data.start_offset,
-                        element_kind: (**kind).clone(),
-                    });
-                }
-            }
-            start = self.layouts.len();
-
-            for pending in queue.drain(..) {
-                if !pending.block_id.get(&self.blocks).is_empty() {
-                    continue;
-                }
-
-                // Put an upper bound on the array size by looking at the offset of the next block
-                let (_, _, next) = self.surrounding(pending.offset);
-                let next_offset =
-                    next.map(|id| id.get(&self.layouts).offset()).unwrap_or(file_size);
-                let max_len = ((next_offset - pending.offset) / 4) as usize;
-                trace!(
-                    "Reading pointer array at {:#x} with max length {}",
-                    pending.offset, max_len
-                );
-
-                // We don't have any context on how the array is used, so assume that it contains
-                // nothing but offsets and that it may be terminated by a zero value.
-                self.reader.seek(SeekFrom::Start(pending.offset as u64))?;
-                let mut de = BinDeserializer::new(&mut self.reader);
-                let mut offsets = vec![];
-                for _ in 0..max_len {
-                    let ptr = de.deserialize_pointer()?;
-                    offsets.push(ptr);
-                    if ptr == Pointer::Offset(0) {
-                        break;
-                    }
-                }
-
-                // Just process each offset like it's a reference. This gives us free support for
-                // all data types.
-                for &offset in offsets.iter().filter(|p| !p.is_in_header()) {
-                    trace!(
-                        "Processing pointer array reference: {:?} at {:?}",
-                        pending.element_kind, offset
-                    );
-                    self.process_reference(pending.element_kind.clone(), offset)?;
-                }
-
-                let block = pending.block_id.get_mut(&mut self.blocks);
-                block.contents = BlockContents::PointerArray(offsets);
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Reads the remaining data blocks.
-    fn read_data(&mut self, file_size: u32) -> Result<()> {
-        let mut iter = self.offset_map.values().peekable();
-        while let Some(id) = iter.next() {
-            if !id.get(&self.layouts).is_data() {
-                continue;
-            }
-            if !id.get(&self.blocks).is_empty() {
-                continue;
-            }
-            let next_offset =
-                iter.peek().map(|id| id.get(&self.layouts).offset()).unwrap_or(file_size);
-            if let BlockLayout::Data(layout) = id.get_mut(&mut self.layouts) {
-                let max_size = (next_offset - layout.start_offset) as usize;
-                trace!(
-                    "Reading {:?} at {:#x} with estimated size {:#x}",
-                    layout.ty, layout.start_offset, max_size
-                );
-                self.reader.seek(SeekFrom::Start(layout.start_offset as u64))?;
-                let mut de = BinDeserializer::new(&mut self.reader);
-                let contents = match &layout.ty {
-                    DataType::Array(kind) => Self::read_array(&mut de, kind, max_size)?,
-                    DataType::ObjBone => ObjBone::deserialize(&mut de)?.into(),
-                    DataType::ObjPair => ObjPair::deserialize(&mut de)?.into(),
-                    DataType::String => de.deserialize_text()?.into(),
-                };
-                id.get_mut(&mut self.blocks).contents = contents;
-            }
-        }
-        Ok(())
-    }
-
-    /// Reads an array from a stream.
-    fn read_array(
-        de: &mut dyn EventDeserializer,
-        kind: &ArrayKind,
-        size: usize,
-    ) -> Result<BlockContents> {
-        fn do_read<T, R>(len: usize, mut read: R) -> Result<BlockContents>
-        where
-            Vec<T>: Into<BlockContents>,
-            R: FnMut() -> serialize::Result<T>,
+    /// Returns a `(before, middle, after)` tuple of the blocks before, at, and after `offset`.
+    fn surrounding(&self, offset: u32) -> (Option<BlockId>, Option<BlockId>, Option<BlockId>) {
+        let mut before_range = self.offset_map.range(..offset);
+        let mut after_range = self.offset_map.range(offset..);
+        let before = before_range.next_back().map(|(_, &v)| v);
+        let after1 = after_range.next().map(|(_, &v)| v);
+        let after2 = after_range.next().map(|(_, &v)| v);
+        if let Some(after1) = after1
+            && after1.get(&self.layouts).start_offset == offset
         {
-            let mut arr = Vec::with_capacity(len);
-            for _ in 0..len {
-                arr.push(read()?);
-            }
-            Ok(arr.into())
+            (before, Some(after1), after2)
+        } else {
+            (before, None, after1)
         }
+    }
 
-        let len = size / kind.element_size();
-        match kind {
-            ArrayKind::I8 => do_read(len, || de.deserialize_i8()),
-            ArrayKind::U8 => do_read(len, || de.deserialize_u8()),
-            ArrayKind::I16 => do_read(len, || de.deserialize_i16()),
-            ArrayKind::U16 => do_read(len, || de.deserialize_u16()),
-            ArrayKind::I32 => do_read(len, || de.deserialize_i32()),
-            ArrayKind::U32 => do_read(len, || de.deserialize_u32()),
-            ArrayKind::Pointer(_) => {
-                panic!("Pointer arrays must be read before other data");
+    /// Splits the file at an offset, and on success, returns the ID of the new or existing block at
+    /// the offset. The block's type will be set to `kind`. Fails if the offset is outside any
+    /// existing block, a block cannot be split at the offset, or the type is incompatible with a
+    /// block already at the offset.
+    fn split(&mut self, offset: u32, kind: BlockKind) -> Result<BlockId> {
+        let (left, middle, right) = self.surrounding(offset);
+        if let Some(middle) = middle {
+            // A block already exists at this offset. Make sure its type is compatible.
+            let layout = middle.get_mut(&mut self.layouts);
+            if layout.kind == kind {
+                Ok(middle)
+            } else if layout.value_offsets.is_empty()
+                && let Some(merged) = layout.kind.merge(kind)
+            {
+                // The block has not been read yet and the types are compatible, so we can just
+                // merge them.
+                layout.kind = merged;
+                // Code and pointer blocks need to be re-read.
+                if layout.kind.is_code() {
+                    self.current_code_block = self.current_code_block.min(middle.index());
+                } else if let BlockKind::Array(ArrayKind::Pointer(_)) = &layout.kind {
+                    self.current_ptr_block = self.current_ptr_block.min(middle.index());
+                }
+                Ok(middle)
+            } else {
+                Err(Error::InconsistentType(offset))
             }
+        } else if let Some(left) = left {
+            // A block exists before this offset, so we'll have to split it.
+            let left_layout = left.get_mut(&mut self.layouts);
+            assert!(offset > left_layout.start_offset);
+            if offset >= left_layout.end_offset {
+                return Err(Error::OffsetOutOfRange(offset));
+            }
+            let left_block = left.get_mut(&mut self.blocks);
+            let end_offset = left_layout.end_offset;
+            let (contents, value_offsets) = match left_layout.value_offsets.binary_search(&offset) {
+                Ok(i) => {
+                    // Splitting at an exact boundary - the new block contains the remaining
+                    // values as long as the types are identical.
+                    if left_layout.kind != kind {
+                        return Err(Error::CannotSplit(left, offset));
+                    }
+                    let Some(new_contents) = left_block.contents.split_off(i) else {
+                        return Err(Error::CannotSplit(left, offset));
+                    };
+                    (new_contents, left_layout.value_offsets.split_off(i))
+                }
+                Err(i) => {
+                    if i < left_layout.value_offsets.len() {
+                        return Err(Error::CannotSplit(left, offset));
+                    }
+                    // Splitting past the last value - the new block remains unread.
+                    (BlockContents::Empty, vec![])
+                }
+            };
+
+            // Shrink the existing block and insert a new block after it.
+            left_layout.end_offset = offset;
+            assert!(self.layouts.len() == self.blocks.len());
+            let new_id = BlockId::new(self.blocks.len());
+            self.layouts.push(BlockLayout {
+                kind,
+                start_offset: offset,
+                end_offset,
+                value_offsets,
+                analyzed: false,
+            });
+            self.blocks.push(Block {
+                next: right,
+                prev: Some(left),
+                offset: Some(offset),
+                hints: BlockHints::empty(),
+                contents,
+            });
+            left.get_mut(&mut self.blocks).next = Some(new_id);
+            self.offset_map.insert(offset, new_id);
+            Ok(new_id)
+        } else {
+            Err(Error::OffsetOutOfRange(offset))
         }
     }
 
@@ -602,5 +553,11 @@ impl<'r, 'g> ScriptReader<'r, 'g> {
             return matches!(**err, serialize::Error::UnrecognizedExpr(45));
         }
         false
+    }
+
+    /// Returns the current file offset.
+    fn offset(&mut self) -> Result<u32> {
+        let offset64 = self.deserializer.stream_position()?;
+        offset64.try_into().map_err(|_| Error::OffsetOverflow(offset64))
     }
 }

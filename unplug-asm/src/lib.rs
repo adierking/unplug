@@ -12,7 +12,9 @@ pub mod span;
 pub mod writer;
 
 pub use compiler::compile;
-pub use writer::{disassemble_globals, disassemble_stage, write_program};
+pub use writer::{
+    disassemble_globals, disassemble_stage, write_program, write_program_with_options,
+};
 
 use ast::IntValue;
 use program::{EntryPoint, OperandType};

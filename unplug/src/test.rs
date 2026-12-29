@@ -133,8 +133,7 @@ where
     assert_eq!(offset, end_offset);
 
     cursor.rewind().unwrap();
-    let mut de = BinDeserializer::new(&mut cursor);
-    let val = T::deserialize(&mut de).unwrap();
+    let val = T::deserialize(&mut BinDeserializer::new(&mut cursor)).unwrap();
 
     let offset = cursor.stream_position().unwrap();
     assert_eq!(offset, end_offset);

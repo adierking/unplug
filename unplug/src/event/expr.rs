@@ -817,7 +817,7 @@ pub struct ObjExprPair {
 }
 
 /// A pair of objects.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, SerializeEvent, DeserializeEvent)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, SerializeEvent, DeserializeEvent)]
 pub struct ObjPair {
     pub first: i16,
     pub second: i16,
@@ -831,7 +831,7 @@ pub struct ObjExprBone {
 }
 
 /// A path to a bone in an object.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ObjBone {
     pub obj: i16,
     /// Each element in this array is the index of the bone at each level in the model hierarchy.
