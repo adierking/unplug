@@ -8,7 +8,9 @@ use crate::program::{
 use crate::span::Span;
 use smallvec::SmallVec;
 use std::collections::HashMap;
+use std::fmt::Write as FmtWrite;
 use std::io::{self, Write};
+use std::num::NonZeroU64;
 use unplug::common::{Text, VecText};
 use unplug::data::Resource;
 use unplug::event::block::BlockHints;
@@ -20,7 +22,10 @@ use unplug::stage::{Event, Stage};
 
 /// The optimal tab size for viewing a script, used to determine if a name is too long to fit in
 /// the opcode column. The VSCode extension sets the tab size to 8.
-const TAB_SIZE: usize = 8;
+const TAB_SIZE: u64 = 8;
+
+/// The default maximum length of lines to write in columns.
+const DEFAULT_MAX_COLUMNS: u64 = 100;
 
 /// Vertical tab character (`\v`).
 const VT: char = '\x0b';
@@ -423,17 +428,52 @@ fn operand_type(op: &Operand) -> DirOp {
     }
 }
 
+/// Gets the new column position if `s` is printed at column `start`.
+fn add_columns(start: u64, s: &str) -> u64 {
+    let mut new_column = start;
+    for ch in s.chars() {
+        if ch == '\t' {
+            new_column += TAB_SIZE;
+            new_column -= new_column % TAB_SIZE;
+        } else if ch == '\n' {
+            panic!("Unexpected newline");
+        } else {
+            new_column += 1;
+        }
+    }
+    new_column
+}
+
 /// Options that control how assembly code is written.
 #[derive(Debug, Clone)]
 pub struct Options {
+    include_unused: bool,
+    max_columns: Option<NonZeroU64>,
+}
+
+impl Options {
+    pub fn new() -> Self {
+        Self { include_unused: true, max_columns: NonZeroU64::new(DEFAULT_MAX_COLUMNS) }
+    }
+
     /// If true, include unused blocks in the output, otherwise ignore them. Defaults to true in
     /// order to preserve the original script as much as possible.
-    pub include_unused: bool,
+    #[must_use]
+    pub fn include_unused(self, include_unused: bool) -> Self {
+        Self { include_unused, ..self }
+    }
+
+    /// The suggested maximum length of each line in columns. This is not a hard limit, because
+    /// lines are only split at top-level operands. Defaults to 100.
+    #[must_use]
+    pub fn max_columns(self, max_columns: Option<NonZeroU64>) -> Self {
+        Self { max_columns, ..self }
+    }
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { include_unused: true }
+        Self::new()
     }
 }
 
@@ -445,6 +485,7 @@ struct ProgramWriter<'a, W: Write> {
     program: &'a Program,
     block_entries: HashMap<BlockId, EntryPointVec>,
     options: Options,
+    line: String,
 }
 
 impl<'a, W: Write> ProgramWriter<'a, W> {
@@ -454,7 +495,7 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
         for (&kind, &block) in &program.entry_points {
             block_entries.entry(*block).or_default().push(kind);
         }
-        Self { writer, program, block_entries, options }
+        Self { writer, program, block_entries, options, line: String::new() }
     }
 
     fn write(mut self) -> io::Result<()> {
@@ -474,13 +515,13 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
                 && !block.flags.contains(BlockFlags::UNUSED)
                 && (block.flags.contains(BlockFlags::SUBROUTINE) || block.is_data())
             {
-                write!(self.writer, "\n\n")?;
+                self.write_line()?;
+                self.write_line()?;
             }
             self.write_block(id, block)?;
             first = false;
         }
-        let _ = self.writer.flush();
-        Ok(())
+        self.writer.flush()
     }
 
     fn write_target(&mut self) -> io::Result<()> {
@@ -493,7 +534,8 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
             None => return Ok(()),
         };
         self.write_directive(&op)?;
-        write!(self.writer, "\n\n")?;
+        self.write_line()?;
+        self.write_line()?;
         Ok(())
     }
 
@@ -509,7 +551,9 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
                 }
             }
             for &label in labels {
-                writeln!(self.writer, "{}:", self.program.labels.get(label).name)?;
+                self.ensure_new_line()?;
+                write!(self.line, "{}:", self.program.labels.get(label).name).unwrap();
+                self.write_line()?;
             }
         }
         match &block.content {
@@ -542,16 +586,13 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
     }
 
     fn write_command(&mut self, command: &Operation<CmdOp>) -> io::Result<()> {
-        write!(self.writer, "\t{}", command.opcode.name())?;
+        self.ensure_new_line()?;
+        write!(self.line, "\t{}", command.opcode.name()).unwrap();
         if !command.operands.is_empty() {
-            write!(self.writer, "\t")?;
-            if matches!(*command.opcode, CmdOp::Msg | CmdOp::Select) {
-                self.write_msg_operands(&command.operands)?;
-            } else {
-                self.write_operands(&command.operands)?;
-            }
+            self.line.push('\t');
+            self.write_operands(&command.operands);
         }
-        writeln!(self.writer)?;
+        self.write_line()?;
         Ok(())
     }
 
@@ -567,91 +608,131 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
     }
 
     fn write_directive(&mut self, dir: &Operation<DirOp>) -> io::Result<()> {
+        self.ensure_new_line()?;
         let name = dir.opcode.name();
-        write!(self.writer, "\t{}", name)?;
+        write!(self.line, "\t{}", name).unwrap();
         if !dir.operands.is_empty() {
-            if name.len() + 1 < TAB_SIZE {
-                write!(self.writer, "\t")?;
+            if name.len() + 1 < (TAB_SIZE as usize) {
+                self.line.push('\t');
             } else {
-                write!(self.writer, "  ")?;
+                self.line.push_str("  ");
             }
-            self.write_operands(&dir.operands)?;
+            self.write_operands(&dir.operands);
         }
-        writeln!(self.writer)?;
+        self.write_line()?;
         Ok(())
     }
 
-    fn write_operands(&mut self, operands: &[Located<Operand>]) -> io::Result<()> {
-        self.write_operands_impl(operands, ", ")
-    }
-
-    fn write_msg_operands(&mut self, operands: &[Located<Operand>]) -> io::Result<()> {
-        self.write_operands_impl(operands, ",\n\t\t")
-    }
-
-    fn write_operands_impl(
-        &mut self,
-        operands: &[Located<Operand>],
-        separator: &str,
-    ) -> io::Result<()> {
+    fn write_operands(&mut self, operands: &[Located<Operand>]) {
         for (i, operand) in operands.iter().enumerate() {
             if i > 0 {
-                write!(self.writer, "{}", separator)?;
+                self.line.push_str(", ");
             }
-            self.write_operand(operand)?;
+            self.write_operand(operand);
         }
-        Ok(())
     }
 
-    fn write_operand(&mut self, operand: &Operand) -> io::Result<()> {
+    fn write_operand(&mut self, operand: &Operand) {
         match operand {
-            Operand::I8(i) => write!(self.writer, "{}.b", i),
-            Operand::U8(i) => write!(self.writer, "{}.b", i),
-            Operand::I16(i) => write!(self.writer, "{}.w", i),
-            Operand::U16(i) => write!(self.writer, "{}.w", i),
-            Operand::I32(i) => write!(self.writer, "{}.d", i),
-            Operand::U32(i) => write!(self.writer, "{}.d", i),
+            Operand::I8(i) => write!(self.line, "{}.b", i).unwrap(),
+            Operand::U8(i) => write!(self.line, "{}.b", i).unwrap(),
+            Operand::I16(i) => write!(self.line, "{}.w", i).unwrap(),
+            Operand::U16(i) => write!(self.line, "{}.w", i).unwrap(),
+            Operand::I32(i) => write!(self.line, "{}.d", i).unwrap(),
+            Operand::U32(i) => write!(self.line, "{}.d", i).unwrap(),
             Operand::Text(text) => {
                 let decoded = text.decode().unwrap();
                 let escaped = decoded.replace('\n', "\\n").replace(VT, "\\v");
-                write!(self.writer, "\"{}\"", escaped)
+                write!(self.line, "\"{}\"", escaped).unwrap();
             }
             Operand::Label(label) => {
-                write!(self.writer, "*{}", self.program.labels.get(*label).name)
+                write!(self.line, "*{}", self.program.labels.get(*label).name).unwrap();
             }
             Operand::ElseLabel(label) => {
-                write!(self.writer, "else *{}", self.program.labels.get(*label).name)
+                write!(self.line, "else *{}", self.program.labels.get(*label).name).unwrap();
             }
-            Operand::Offset(off) => write!(self.writer, "*0x{:x}", off),
-            Operand::Atom(ty) => write!(self.writer, "{}", ty.name()),
+            Operand::Offset(off) => write!(self.line, "*0x{:x}", off).unwrap(),
+            Operand::Atom(ty) => self.line.push_str(ty.name()),
             Operand::Expr(expr) => self.write_expr(expr),
             Operand::MsgCommand(cmd) => self.write_msg_command(cmd),
-            Operand::Error => write!(self.writer, "!"),
+            Operand::Error => self.line.push('!'),
         }
     }
 
-    fn write_expr(&mut self, expr: &Operation<ExprOp>) -> io::Result<()> {
-        write!(self.writer, "{}", expr.opcode.name())?;
+    fn write_expr(&mut self, expr: &Operation<ExprOp>) {
+        write!(self.line, "{}", expr.opcode.name()).unwrap();
         if !expr.operands.is_empty() {
-            write!(self.writer, "(")?;
-            self.write_operands(&expr.operands)?;
-            write!(self.writer, ")")?;
+            write!(self.line, "(").unwrap();
+            self.write_operands(&expr.operands);
+            write!(self.line, ")").unwrap();
+        }
+    }
+
+    fn write_msg_command(&mut self, cmd: &Operation<AsmMsgOp>) {
+        match *cmd.opcode {
+            AsmMsgOp::Text => self.write_operand(&cmd.operands[0]),
+            _ => {
+                write!(self.line, "{}", cmd.opcode.name()).unwrap();
+                if !cmd.operands.is_empty() {
+                    write!(self.line, "(").unwrap();
+                    self.write_operands(&cmd.operands);
+                    write!(self.line, ")").unwrap();
+                }
+            }
+        }
+    }
+
+    fn ensure_new_line(&mut self) -> io::Result<()> {
+        if !self.line.is_empty() {
+            self.write_line()?;
         }
         Ok(())
     }
 
-    fn write_msg_command(&mut self, cmd: &Operation<AsmMsgOp>) -> io::Result<()> {
-        match *cmd.opcode {
-            AsmMsgOp::Text => self.write_operand(&cmd.operands[0])?,
-            _ => {
-                write!(self.writer, "{}", cmd.opcode.name())?;
-                if !cmd.operands.is_empty() {
-                    write!(self.writer, "(")?;
-                    self.write_operands(&cmd.operands)?;
-                    write!(self.writer, ")")?;
+    fn write_line(&mut self) -> io::Result<()> {
+        let Some(max_columns) = self.options.max_columns else {
+            writeln!(self.writer, "{}", self.line)?;
+            self.line.clear();
+            return Ok(());
+        };
+
+        // The parser only supports splitting lines at commas, and splitting inside expressions is
+        // awkward, so do a rudimentary parse where we look for commas that are not inside strings
+        // or parentheses.
+        let mut start = 0;
+        let mut end = 0;
+        let mut level = 0;
+        let mut in_string = false;
+        let mut column = 0;
+        for ch in self.line.chars() {
+            end += ch.len_utf8();
+            let part = &self.line[start..end];
+            if end == self.line.len() || (ch == ',' && level == 0 && !in_string) {
+                let next_column = add_columns(column, part);
+                if next_column > max_columns.get() && start > 0 {
+                    let trimmed = part.trim_start();
+                    write!(self.writer, "\n\t\t{}", trimmed)?;
+                    column = add_columns(0, "\t\t");
+                    column = add_columns(column, trimmed);
+                } else {
+                    write!(self.writer, "{}", part)?;
+                    column = next_column;
                 }
+                start = end;
+            } else if in_string {
+                if ch == '"' && !part.ends_with("\\\"") {
+                    in_string = false;
+                }
+            } else if ch == '"' {
+                in_string = true;
+            } else if ch == '(' {
+                level += 1;
+            } else if ch == ')' {
+                level -= 1;
             }
         }
+        writeln!(self.writer)?;
+        self.line.clear();
         Ok(())
     }
 }

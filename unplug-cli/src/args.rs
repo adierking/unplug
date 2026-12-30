@@ -350,6 +350,10 @@ pub mod script {
         /// Do not include unused code or data in the output.
         #[clap(long)]
         pub no_unused: bool,
+
+        /// Suggested maximum line length in columns, or 0 for no limit.
+        #[clap(long, value_name("N"), default_value = "100")]
+        pub max_columns: u64,
     }
 
     #[derive(Args)]
@@ -1604,11 +1608,17 @@ mod tests {
             assert_eq!(args.stage, "foo");
             assert_eq!(args.output, Path::new("out"));
             assert!(!args.settings.no_unused);
+            assert_eq!(args.settings.max_columns, 100);
         });
         parse(["script", "disassemble", "--no-unused", "foo", "-o", "out"], map, |args| {
             assert_eq!(args.stage, "foo");
             assert_eq!(args.output, Path::new("out"));
             assert!(args.settings.no_unused);
+        });
+        parse(["script", "disassemble", "--max-columns", "80", "foo", "-o", "out"], map, |args| {
+            assert_eq!(args.stage, "foo");
+            assert_eq!(args.output, Path::new("out"));
+            assert_eq!(args.settings.max_columns, 80);
         });
     }
 
@@ -1620,10 +1630,15 @@ mod tests {
             assert_eq!(args.output, Path::new("out"));
             assert!(!args.settings.no_unused);
         });
-        parse(["script", "disassemble-all", "--no-unused", "-o", "out"], map, |args| {
-            assert_eq!(args.output, Path::new("out"));
-            assert!(args.settings.no_unused);
-        });
+        parse(
+            ["script", "disassemble-all", "--no-unused", "--max-columns", "80", "-o", "out"],
+            map,
+            |args| {
+                assert_eq!(args.output, Path::new("out"));
+                assert!(args.settings.no_unused);
+                assert_eq!(args.settings.max_columns, 80);
+            },
+        );
     }
 
     #[test]

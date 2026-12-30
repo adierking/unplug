@@ -12,6 +12,7 @@ use log::{error, info, warn};
 use regex::Regex;
 use std::fs::{self, File};
 use std::io::BufWriter;
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -30,7 +31,9 @@ const GLOBALS_NAME: &str = "globals";
 const SCRIPT_EXTENSION: &str = "us";
 
 fn make_writer_options(settings: &DisassembleSettings) -> WriterOptions {
-    WriterOptions { include_unused: !settings.no_unused }
+    WriterOptions::new()
+        .include_unused(!settings.no_unused)
+        .max_columns(NonZeroU64::new(settings.max_columns))
 }
 
 /// The `script disassemble` CLI command.
