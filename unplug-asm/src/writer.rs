@@ -569,13 +569,22 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
             if block.is_empty() {
                 continue;
             }
-            if !self.options.include_unused && block.flags.contains(BlockFlags::UNUSED) {
-                continue;
-            }
-            if !first
-                && !block.flags.contains(BlockFlags::UNUSED)
-                && (block.flags.contains(BlockFlags::SUBROUTINE) || block.is_data())
-            {
+            // To help organize things better, print two empty lines before data blocks,
+            // subroutines, and unused blocks preceding a subroutine. Unused blocks in the middle of
+            // a subroutine should not have separators or else this makes the code harder to read.
+            let write_separator = if block.flags.contains(BlockFlags::UNUSED) {
+                if !self.options.include_unused {
+                    continue;
+                }
+                if let Some(next_id) = block.next {
+                    next_id.get(&self.program.blocks).flags.contains(BlockFlags::SUBROUTINE)
+                } else {
+                    false
+                }
+            } else {
+                block.flags.contains(BlockFlags::SUBROUTINE) || block.is_data()
+            };
+            if !first && write_separator {
                 self.write_line()?;
                 self.write_line()?;
             }
