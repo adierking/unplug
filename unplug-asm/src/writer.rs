@@ -8,7 +8,7 @@ use crate::program::{
 use crate::span::Span;
 use smallvec::SmallVec;
 use std::collections::HashMap;
-use std::fmt::Write as FmtWrite;
+use std::fmt::{self, Write as FmtWrite};
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use unplug::common::{Text, VecText};
@@ -444,6 +444,67 @@ fn add_columns(start: u64, s: &str) -> u64 {
     new_column
 }
 
+/// Number formats for operands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NumberFormat {
+    /// Suffixed decimal - e.g. `42.b`
+    Suffixed,
+    /// Unsuffixed decimal - e.g. `42`
+    Unsuffixed,
+    /// Unsuffixed hexadecimal - e.g. `0x2a`
+    UnsuffixedHex,
+}
+
+impl NumberFormat {
+    fn write_i8(self, mut writer: impl FmtWrite, value: i8) -> fmt::Result {
+        match self {
+            Self::Suffixed => write!(writer, "{value}.b"),
+            Self::Unsuffixed => write!(writer, "{value}"),
+            Self::UnsuffixedHex => write!(writer, "0x{:02x}", value.cast_unsigned()),
+        }
+    }
+
+    fn write_u8(self, mut writer: impl FmtWrite, value: u8) -> fmt::Result {
+        match self {
+            Self::Suffixed => write!(writer, "{value}.b"),
+            Self::Unsuffixed => write!(writer, "{value}"),
+            Self::UnsuffixedHex => write!(writer, "0x{value:02x}"),
+        }
+    }
+
+    fn write_i16(self, mut writer: impl FmtWrite, value: i16) -> fmt::Result {
+        match self {
+            Self::Suffixed => write!(writer, "{value}.w"),
+            Self::Unsuffixed => write!(writer, "{value}"),
+            Self::UnsuffixedHex => write!(writer, "0x{:04x}", value.cast_unsigned()),
+        }
+    }
+
+    fn write_u16(self, mut writer: impl FmtWrite, value: u16) -> fmt::Result {
+        match self {
+            Self::Suffixed => write!(writer, "{value}.w"),
+            Self::Unsuffixed => write!(writer, "{value}"),
+            Self::UnsuffixedHex => write!(writer, "0x{value:04x}"),
+        }
+    }
+
+    fn write_i32(self, mut writer: impl FmtWrite, value: i32) -> fmt::Result {
+        match self {
+            Self::Suffixed => write!(writer, "{value}.d"),
+            Self::Unsuffixed => write!(writer, "{value}"),
+            Self::UnsuffixedHex => write!(writer, "0x{:08x}", value.cast_unsigned()),
+        }
+    }
+
+    fn write_u32(self, mut writer: impl FmtWrite, value: u32) -> fmt::Result {
+        match self {
+            Self::Suffixed => write!(writer, "{value}.d"),
+            Self::Unsuffixed => write!(writer, "{value}"),
+            Self::UnsuffixedHex => write!(writer, "0x{value:08x}"),
+        }
+    }
+}
+
 /// Options that control how assembly code is written.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -590,7 +651,7 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
         write!(self.line, "\t{}", command.opcode.name()).unwrap();
         if !command.operands.is_empty() {
             self.line.push('\t');
-            self.write_operands(&command.operands);
+            self.write_operands(&command.operands, NumberFormat::Suffixed);
         }
         self.write_line()?;
         Ok(())
@@ -617,29 +678,35 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
             } else {
                 self.line.push_str("  ");
             }
-            self.write_operands(&dir.operands);
+            let format = match *dir.opcode {
+                // Display `.db` directives using hex for easier reading.
+                DirOp::Byte => NumberFormat::UnsuffixedHex,
+                // Suffixes are never necessary for directives.
+                _ => NumberFormat::Unsuffixed,
+            };
+            self.write_operands(&dir.operands, format);
         }
         self.write_line()?;
         Ok(())
     }
 
-    fn write_operands(&mut self, operands: &[Located<Operand>]) {
+    fn write_operands(&mut self, operands: &[Located<Operand>], format: NumberFormat) {
         for (i, operand) in operands.iter().enumerate() {
             if i > 0 {
                 self.line.push_str(", ");
             }
-            self.write_operand(operand);
+            self.write_operand(operand, format);
         }
     }
 
-    fn write_operand(&mut self, operand: &Operand) {
+    fn write_operand(&mut self, operand: &Operand, format: NumberFormat) {
         match operand {
-            Operand::I8(i) => write!(self.line, "{}.b", i).unwrap(),
-            Operand::U8(i) => write!(self.line, "{}.b", i).unwrap(),
-            Operand::I16(i) => write!(self.line, "{}.w", i).unwrap(),
-            Operand::U16(i) => write!(self.line, "{}.w", i).unwrap(),
-            Operand::I32(i) => write!(self.line, "{}.d", i).unwrap(),
-            Operand::U32(i) => write!(self.line, "{}.d", i).unwrap(),
+            Operand::I8(i) => format.write_i8(&mut self.line, *i).unwrap(),
+            Operand::U8(i) => format.write_u8(&mut self.line, *i).unwrap(),
+            Operand::I16(i) => format.write_i16(&mut self.line, *i).unwrap(),
+            Operand::U16(i) => format.write_u16(&mut self.line, *i).unwrap(),
+            Operand::I32(i) => format.write_i32(&mut self.line, *i).unwrap(),
+            Operand::U32(i) => format.write_u32(&mut self.line, *i).unwrap(),
             Operand::Text(text) => {
                 let decoded = text.decode().unwrap();
                 let escaped = decoded.replace('\n', "\\n").replace(VT, "\\v");
@@ -663,19 +730,20 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
         write!(self.line, "{}", expr.opcode.name()).unwrap();
         if !expr.operands.is_empty() {
             write!(self.line, "(").unwrap();
-            self.write_operands(&expr.operands);
+            self.write_operands(&expr.operands, NumberFormat::Suffixed);
             write!(self.line, ")").unwrap();
         }
     }
 
     fn write_msg_command(&mut self, cmd: &Operation<AsmMsgOp>) {
         match *cmd.opcode {
-            AsmMsgOp::Text => self.write_operand(&cmd.operands[0]),
+            AsmMsgOp::Text => self.write_operand(&cmd.operands[0], NumberFormat::Unsuffixed),
             _ => {
                 write!(self.line, "{}", cmd.opcode.name()).unwrap();
                 if !cmd.operands.is_empty() {
                     write!(self.line, "(").unwrap();
-                    self.write_operands(&cmd.operands);
+                    // Unsuffixed because message commands have no value size ambiguity.
+                    self.write_operands(&cmd.operands, NumberFormat::Unsuffixed);
                     write!(self.line, ")").unwrap();
                 }
             }
