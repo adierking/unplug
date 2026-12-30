@@ -6,6 +6,7 @@ use super::serialize::{
     self, DeserializeEvent, EventDeserializer, EventSerializer, SerializeEvent,
 };
 use crate::common::VecText;
+use crate::event::expr::EnumExpr;
 use std::convert::TryInto;
 use std::fmt;
 use thiserror::Error;
@@ -76,8 +77,8 @@ pub enum Command {
     Attach(Box<AttachArgs>),
     Born(Box<BornArgs>),
     Call(Box<CallArgs>),
-    Camera(Box<CameraType>),
-    Check(Box<CheckType>),
+    Camera(Box<EnumExpr<CameraType>>),
+    Check(Box<EnumExpr<CheckType>>),
     Color(Box<ColorArgs>),
     Detach(Box<Expr>),
     Dir(Box<DirArgs>),
@@ -85,23 +86,23 @@ pub enum Command {
     Disp(Box<DispArgs>),
     Kill(Box<Expr>),
     Light(Box<LightArgs>),
-    Menu(Box<MenuType>),
+    Menu(Box<EnumExpr<MenuType>>),
     Move(Box<MoveArgs>),
     MoveTo(Box<MoveToArgs>),
     Msg(Box<MsgArgs>),
     Pos(Box<PosArgs>),
     PrintF(Box<PrintFArgs>),
     Ptcl(Box<PtclArgs>),
-    Read(Box<ReadType>),
+    Read(Box<EnumExpr<ReadType>>),
     Scale(Box<ScaleArgs>),
     MScale(Box<MScaleArgs>),
-    Scrn(Box<ScrnType>),
+    Scrn(Box<EnumExpr<ScrnType>>),
     Select(Box<MsgArgs>),
     Sfx(Box<SfxArgs>),
     Timer(Box<TimerArgs>),
-    Wait(Box<CheckType>),
+    Wait(Box<EnumExpr<CheckType>>),
     Warp(Box<WarpArgs>),
-    Win(Box<WinType>),
+    Win(Box<EnumExpr<WinType>>),
     Movie(Box<MovieArgs>),
 }
 
@@ -269,8 +270,8 @@ impl DeserializeEvent for Command {
             CmdOp::Attach => Self::Attach(AttachArgs::deserialize(de)?.into()),
             CmdOp::Born => Self::Born(BornArgs::deserialize(de)?.into()),
             CmdOp::Call => Self::Call(CallArgs::deserialize(de)?.into()),
-            CmdOp::Camera => Self::Camera(CameraType::deserialize(de)?.into()),
-            CmdOp::Check => Self::Check(CheckType::deserialize(de)?.into()),
+            CmdOp::Camera => Self::Camera(EnumExpr::deserialize(de)?.into()),
+            CmdOp::Check => Self::Check(EnumExpr::deserialize(de)?.into()),
             CmdOp::Color => Self::Color(ColorArgs::deserialize(de)?.into()),
             CmdOp::Detach => Self::Detach(Expr::deserialize(de)?.into()),
             CmdOp::Dir => Self::Dir(DirArgs::deserialize(de)?.into()),
@@ -278,23 +279,23 @@ impl DeserializeEvent for Command {
             CmdOp::Disp => Self::Disp(DispArgs::deserialize(de)?.into()),
             CmdOp::Kill => Self::Kill(Expr::deserialize(de)?.into()),
             CmdOp::Light => Self::Light(LightArgs::deserialize(de)?.into()),
-            CmdOp::Menu => Self::Menu(MenuType::deserialize(de)?.into()),
+            CmdOp::Menu => Self::Menu(EnumExpr::deserialize(de)?.into()),
             CmdOp::Move => Self::Move(MoveArgs::deserialize(de)?.into()),
             CmdOp::MoveTo => Self::MoveTo(MoveToArgs::deserialize(de)?.into()),
             CmdOp::Msg => Self::Msg(MsgArgs::deserialize(de)?.into()),
             CmdOp::Pos => Self::Pos(PosArgs::deserialize(de)?.into()),
             CmdOp::PrintF => Self::PrintF(PrintFArgs::deserialize(de)?.into()),
             CmdOp::Ptcl => Self::Ptcl(PtclArgs::deserialize(de)?.into()),
-            CmdOp::Read => Self::Read(ReadType::deserialize(de)?.into()),
+            CmdOp::Read => Self::Read(EnumExpr::deserialize(de)?.into()),
             CmdOp::Scale => Self::Scale(ScaleArgs::deserialize(de)?.into()),
             CmdOp::MScale => Self::MScale(MScaleArgs::deserialize(de)?.into()),
-            CmdOp::Scrn => Self::Scrn(ScrnType::deserialize(de)?.into()),
+            CmdOp::Scrn => Self::Scrn(EnumExpr::deserialize(de)?.into()),
             CmdOp::Select => Self::Select(MsgArgs::deserialize(de)?.into()),
             CmdOp::Sfx => Self::Sfx(SfxArgs::deserialize(de)?.into()),
             CmdOp::Timer => Self::Timer(TimerArgs::deserialize(de)?.into()),
-            CmdOp::Wait => Self::Wait(CheckType::deserialize(de)?.into()),
+            CmdOp::Wait => Self::Wait(EnumExpr::deserialize(de)?.into()),
             CmdOp::Warp => Self::Warp(WarpArgs::deserialize(de)?.into()),
-            CmdOp::Win => Self::Win(WinType::deserialize(de)?.into()),
+            CmdOp::Win => Self::Win(EnumExpr::deserialize(de)?.into()),
             CmdOp::Movie => Self::Movie(MovieArgs::deserialize(de)?.into()),
             CmdOp::Invalid => return Err(Error::Unsupported(cmd)),
         };
@@ -510,7 +511,7 @@ impl SerializeEvent for CallArgs {
     }
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum CameraType {
         Anim(CameraAnimArgs { val1, val2, val3 }) => Atom::Anim,
@@ -523,7 +524,7 @@ expr_enum! {
         Unk228(CameraDistanceArgs { val1, val2, val3 }) => Atom::Distance,
         Unk229(CameraUnk229Args { val1, val2, val3 }) => Atom::Unk229,
         Unk230 => Atom::Unk230,
-        Unk232(CameraUnk232Type) => Atom::Unk232,
+        Unk232(CameraUnk232) => Atom::Unk232,
         Unk236(CameraUnk236Args { val }) => Atom::Unk236,
         Unk237(CameraUnk237Args { val }) => Atom::Unk237,
         Unk238(CameraUnk238Args { val }) => Atom::Unk238,
@@ -534,7 +535,9 @@ expr_enum! {
     }
 }
 
-expr_enum! {
+type CameraUnk232 = EnumExpr<CameraUnk232Type>;
+
+enum_expr! {
     type Error = Error;
     pub enum CameraUnk232Type {
         UnkN2 => -2,
@@ -547,7 +550,7 @@ expr_enum! {
     }
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum CheckType {
         Time(CheckTimeArgs { duration }) => Atom::Time,
@@ -582,14 +585,14 @@ pub struct CheckSfxArgs {
 #[serialize(error = Error)]
 pub struct ColorArgs {
     pub obj: Expr,
-    pub ty: ColorType,
+    pub ty: EnumExpr<ColorType>,
     pub val1: Expr,
     pub val2: Expr,
     pub val3: Expr,
     pub val4: Expr,
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum ColorType {
         Modulate => Atom::Modulate,
@@ -608,12 +611,12 @@ pub struct DirArgs {
 #[serialize(error = Error)]
 pub struct MDirArgs {
     pub obj: Expr,
-    pub ty: MDirType,
+    pub ty: EnumExpr<MDirType>,
     pub val1: Expr,
     pub val2: Expr,
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum MDirType {
         Dir(MDirDirArgs { val }) => Atom::Dir,
@@ -634,10 +637,10 @@ pub struct DispArgs {
 #[serialize(error = Error)]
 pub struct LightArgs {
     pub val: Expr,
-    pub ty: LightType,
+    pub ty: EnumExpr<LightType>,
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum LightType {
         Pos(LightPosArgs { x, y, z }) => Atom::Pos,
@@ -646,7 +649,7 @@ expr_enum! {
     }
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum MenuType {
         Main => 0,
@@ -720,10 +723,10 @@ impl fmt::Debug for PrintFArgs {
 #[serialize(error = Error)]
 pub struct PtclArgs {
     pub val: Expr,
-    pub ty: PtclType,
+    pub ty: EnumExpr<PtclType>,
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum PtclType {
         Pos(PtclPosArgs { val1, val2, val3, val4, val5, val6, val7 }) => Atom::Pos,
@@ -766,7 +769,7 @@ impl SerializeEvent for PtclLeadArgs {
     }
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum ReadType {
         Anim(ReadAnimArgs { obj, path }) => Atom::Anim,
@@ -793,7 +796,7 @@ pub struct MScaleArgs {
     pub val: Expr,
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum ScrnType {
         Fade(ScrnFadeArgs {
@@ -804,7 +807,7 @@ expr_enum! {
             mode, direction, x, y, from_width, from_height, from_r, from_g, from_b, from_a,
             to_width, to_height, to_r, to_g, to_b, to_a, duration
         }) => Atom::Wipe,
-        Hud(ScrnHudType) => Atom::Hud,
+        Hud(ScrnHud) => Atom::Hud,
         ZBlur(ScrnZBlurArgs { from, to, x_scale, y_scale, duration }) => Atom::ZBlur,
         Letterbox(ScrnLetterboxArgs {
             direction, from_r, from_g, from_b, from_a, to_r, to_g, to_b, to_a, duration
@@ -816,7 +819,9 @@ expr_enum! {
     }
 }
 
-expr_enum! {
+type ScrnHud = EnumExpr<ScrnHudType>;
+
+enum_expr! {
     type Error = Error;
     #[allow(variant_size_differences)]
     pub enum ScrnHudType {
@@ -824,11 +829,13 @@ expr_enum! {
         Clock(ScrnClockArgs { command }) => 1,
         Score(ScrnScoreArgs { command }) => 2,
         Unk3(ScrnHudUnk3Args { val1, val2, val3, val4 }) => 3,
-        Timer(ScrnTimerCommand) => 4,
+        Timer(ScrnTimer) => 4,
     }
 }
 
-expr_enum! {
+type ScrnTimer = EnumExpr<ScrnTimerCommand>;
+
+enum_expr! {
     type Error = Error;
     pub enum ScrnTimerCommand {
         Get => -4,
@@ -846,10 +853,10 @@ expr_enum! {
 #[serialize(error = Error)]
 pub struct SfxArgs {
     pub sfx: SoundExpr,
-    pub ty: SfxType,
+    pub ty: EnumExpr<SfxType>,
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum SfxType {
         Stop => 0,
@@ -877,7 +884,7 @@ pub struct WarpArgs {
     pub val: Expr,
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum WinType {
         Pos(WinPosArgs { val1, val2 }) => Atom::Pos,
@@ -981,17 +988,15 @@ mod tests {
             obj: expr(),
             args: vec![expr(), expr(), expr()],
         })));
-        assert_reserialize!(Command::Camera(Box::new(CameraType::Anim(CameraAnimArgs {
-            val1: expr(),
-            val2: expr(),
-            val3: expr(),
-        }))));
-        assert_reserialize!(Command::Check(Box::new(CheckType::Scale(CheckScaleArgs {
-            obj: expr(),
-        }))));
+        assert_reserialize!(Command::Camera(Box::new(EnumExpr::new(CameraType::Anim(
+            CameraAnimArgs { val1: expr(), val2: expr(), val3: expr() }
+        )))));
+        assert_reserialize!(Command::Check(Box::new(EnumExpr::new(CheckType::Scale(
+            CheckScaleArgs { obj: expr() }
+        )))));
         assert_reserialize!(Command::Color(Box::new(ColorArgs {
             obj: expr(),
-            ty: ColorType::Modulate,
+            ty: ColorType::Modulate.into(),
             val1: expr(),
             val2: expr(),
             val3: expr(),
@@ -1001,7 +1006,7 @@ mod tests {
         assert_reserialize!(Command::Dir(Box::new(DirArgs { obj: expr(), val: expr() })));
         assert_reserialize!(Command::MDir(Box::new(MDirArgs {
             obj: expr(),
-            ty: MDirType::Dir(MDirDirArgs { val: expr() }),
+            ty: EnumExpr::new(MDirType::Dir(MDirDirArgs { val: expr() })),
             val1: expr(),
             val2: expr(),
         })));
@@ -1009,9 +1014,9 @@ mod tests {
         assert_reserialize!(Command::Kill(Box::new(expr())));
         assert_reserialize!(Command::Light(Box::new(LightArgs {
             val: expr(),
-            ty: LightType::Pos(LightPosArgs { x: expr(), y: expr(), z: expr() }),
+            ty: LightType::Pos(LightPosArgs { x: expr(), y: expr(), z: expr() }).into(),
         })));
-        assert_reserialize!(Command::Menu(Box::new(MenuType::Item)));
+        assert_reserialize!(Command::Menu(Box::new(EnumExpr::new(MenuType::Item))));
         assert_reserialize!(Command::Move(Box::new(MoveArgs {
             obj: expr(),
             val1: expr(),
@@ -1039,12 +1044,13 @@ mod tests {
         assert_reserialize!(Command::PrintF(Box::new(PrintFArgs(text("スプラトゥーン")))));
         assert_reserialize!(Command::Ptcl(Box::new(PtclArgs {
             val: expr(),
-            ty: PtclType::Lead(PtclLeadArgs { obj: expr(), args: vec![expr(), expr(), expr()] }),
+            ty: PtclType::Lead(PtclLeadArgs { obj: expr(), args: vec![expr(), expr(), expr()] })
+                .into(),
         })));
-        assert_reserialize!(Command::Read(Box::new(ReadType::Anim(ReadAnimArgs {
+        assert_reserialize!(Command::Read(Box::new(EnumExpr::new(ReadType::Anim(ReadAnimArgs {
             obj: expr(),
             path: expr(),
-        }))));
+        })))));
         assert_reserialize!(Command::Scale(Box::new(ScaleArgs {
             obj: expr(),
             x: expr(),
@@ -1058,13 +1064,15 @@ mod tests {
             z: expr(),
             val: expr(),
         })));
-        assert_reserialize!(Command::Scrn(Box::new(ScrnType::ZBlur(ScrnZBlurArgs {
-            from: expr(),
-            to: expr(),
-            x_scale: expr(),
-            y_scale: expr(),
-            duration: expr(),
-        }))));
+        assert_reserialize!(Command::Scrn(Box::new(EnumExpr::new(ScrnType::ZBlur(
+            ScrnZBlurArgs {
+                from: expr(),
+                to: expr(),
+                x_scale: expr(),
+                y_scale: expr(),
+                duration: expr(),
+            }
+        )))));
         assert_reserialize!(Command::Select(Box::new(MsgArgs::from(vec![
             MsgCommand::Text(text("circle")),
             MsgCommand::Newline,
@@ -1074,17 +1082,17 @@ mod tests {
         ]))));
         assert_reserialize!(Command::Sfx(Box::new(SfxArgs {
             sfx: SoundExpr::Music(Music::BgmNight),
-            ty: SfxType::Stop
+            ty: SfxType::Stop.into(),
         })));
         assert_reserialize!(Command::Timer(Box::new(TimerArgs {
             duration: expr(),
             event: expr(),
         })));
-        assert_reserialize!(Command::Wait(Box::new(CheckType::Scale(CheckScaleArgs {
-            obj: expr(),
-        }))));
+        assert_reserialize!(Command::Wait(Box::new(EnumExpr::new(CheckType::Scale(
+            CheckScaleArgs { obj: expr() }
+        )))));
         assert_reserialize!(Command::Warp(Box::new(WarpArgs { stage: expr(), val: expr() })));
-        assert_reserialize!(Command::Win(Box::new(WinType::Reset)));
+        assert_reserialize!(Command::Win(Box::new(EnumExpr::new(WinType::Reset))));
         assert_reserialize!(Command::Movie(Box::new(MovieArgs {
             path: expr(),
             val1: expr(),

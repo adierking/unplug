@@ -1,6 +1,6 @@
-use super::opcodes::{Atom, CmdOp, ExprOp, Ggte, MsgOp, OpcodeMap};
+use super::opcodes::{CmdOp, ExprOp, Ggte, MsgOp, OpcodeMap};
 use super::pointer::{Pointer, WritePointer};
-use super::serialize::{Error, EventDeserializer, EventSerializer, Result};
+use super::serialize::{Enum, Error, EventDeserializer, EventSerializer, Result};
 use crate::common::{CText, ReadFrom, ReadSeek, VecText, WriteTo};
 use byteorder::{BE, LE, ReadBytesExt, WriteBytesExt};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -80,9 +80,22 @@ impl<W: Write + WritePointer + Seek> EventSerializer for BinSerializer<W> {
         Ok(ptr.write_to(&mut self.writer)?)
     }
 
-    fn serialize_atom(&mut self, atom: Atom) -> Result<()> {
-        let opcode = Ggte::value(atom).map_err(Error::UnsupportedAtom)?;
-        self.serialize_imm_expr(opcode)
+    fn serialize_enum(&mut self, val: Enum) -> Result<()> {
+        match val {
+            Enum::Imm16(i) => {
+                self.begin_expr(ExprOp::Imm16)?;
+                self.serialize_i16(i)?;
+            }
+            Enum::Imm32(i) => {
+                self.begin_expr(ExprOp::Imm32)?;
+                self.serialize_i32(i)?;
+            }
+            Enum::Atom(a) => {
+                self.begin_expr(ExprOp::Imm32)?;
+                self.serialize_i32(Ggte::value(a).map_err(Error::UnsupportedAtom)?)?;
+            }
+        }
+        self.end_expr()
     }
 
     fn serialize_text(&mut self, text: &VecText) -> Result<()> {
@@ -241,13 +254,20 @@ impl EventDeserializer for BinDeserializer<'_> {
         Ok(Pointer::read_from(&mut self.reader)?)
     }
 
-    fn deserialize_atom(&mut self) -> Result<Atom> {
-        let value = match self.deserialize_imm_expr() {
-            Ok(x) => x,
-            Err(Error::ExpectedImmediate(_)) => return Err(Error::ExpectedAtom),
-            Err(e) => return Err(e),
-        };
-        Ggte::get(value).map_err(Error::UnrecognizedAtom)
+    fn deserialize_enum(&mut self) -> Result<Enum> {
+        let op = self.begin_expr()?;
+        self.end_expr()?;
+        match op {
+            ExprOp::Imm16 => Ok(Enum::Imm16(self.deserialize_i16()?)),
+            ExprOp::Imm32 => {
+                let val = self.deserialize_i32()?;
+                match Ggte::get(val) {
+                    Ok(atom) => Ok(Enum::Atom(atom)),
+                    Err(_) => Ok(Enum::Imm32(val)),
+                }
+            }
+            _ => Err(Error::ExpectedEnum),
+        }
     }
 
     fn deserialize_text(&mut self) -> Result<VecText> {

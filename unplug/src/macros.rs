@@ -155,13 +155,10 @@ macro_rules! expr {
     }};
 }
 
-/// Generates an enum which binds to constant `Expr` values. The values can either be `Atom`s or
-/// 32-bit integers.
+/// Declares an enum and implements `EnumExprValue` for it.
 ///
 /// Each enum value can have an optional argument list attached to it, and the argument list can be
 /// specified inline (if entirely composed of `Expr`s) or use an existing type.
-///
-/// The generated enum will implement `SerializeEvent` and `DeserializeEvent` for easy I/O.
 ///
 /// # Examples
 ///
@@ -169,8 +166,8 @@ macro_rules! expr {
 /// ```
 /// # use unplug::event::expr;
 /// # use unplug::event::opcodes::Atom;
-/// # use unplug::expr_enum;
-/// expr_enum! {
+/// # use unplug::enum_expr;
+/// enum_expr! {
 ///     type Error = expr::Error;
 ///     pub enum ColorType {
 ///         Modulate => Atom::Modulate,
@@ -183,8 +180,8 @@ macro_rules! expr {
 /// ```
 /// # use unplug::event::expr::{self, ObjExprObj, ObjExprBone, ObjExprPair};
 /// # use unplug::event::opcodes::Atom;
-/// # use unplug::expr_enum;
-/// expr_enum! {
+/// # use unplug::enum_expr;
+/// enum_expr! {
 ///     type Error = expr::Error;
 ///     pub enum ObjExpr {
 ///         Anim(ObjExprObj) => Atom::Anim,
@@ -198,8 +195,8 @@ macro_rules! expr {
 /// ```
 /// # use unplug::event::expr;
 /// # use unplug::event::opcodes::Atom;
-/// # use unplug::expr_enum;
-/// expr_enum! {
+/// # use unplug::enum_expr;
+/// enum_expr! {
 ///     type Error = expr::Error;
 ///     pub enum LightType {
 ///         Pos(LightPosArgs { x, y, z }) => Atom::Pos,
@@ -208,7 +205,7 @@ macro_rules! expr {
 /// }
 /// ```
 #[macro_export]
-macro_rules! expr_enum {
+macro_rules! enum_expr {
     {
         type Error = $error:path;
         $(#[$meta:meta])*
@@ -228,38 +225,61 @@ macro_rules! expr_enum {
             )*
         }
 
-        impl $crate::event::serialize::DeserializeEvent for $name {
+        impl $crate::event::expr::EnumExprValue for $name {
             type Error = $error;
-            fn deserialize(
-                de: &mut dyn $crate::event::serialize::EventDeserializer
-            ) -> ::std::result::Result<Self, Self::Error> {
-                let atom = de.deserialize_atom();
-                match atom {
-                    $($(Err($crate::event::serialize::Error::UnrecognizedAtom($val)))?
-                    $(Ok($op))? => Ok(Self::$type $( ( $args_type::deserialize(de)? ) )?),)*
-                    Ok(atom) => Err($crate::event::serialize::Error::UnsupportedAtom(atom).into()),
-                    Err(e) => Err(e.into()),
+
+            fn discriminant(&self) -> $crate::event::serialize::Enum {
+                match self {
+                    $(
+                        enum_expr!(@match $type $(, _arg, $args_type)?) => {
+                            // The official scripts seem to almost always use 32-bit values.
+                            // (Why??? Nothing needs it.)
+                            $($crate::event::serialize::Enum::Imm32($val))?
+                            $($crate::event::serialize::Enum::Atom($op))?
+                        }
+                    )*
                 }
             }
-        }
 
-        impl $crate::event::serialize::SerializeEvent for $name {
-            type Error = $error;
             fn serialize(
                 &self,
-                ser: &mut dyn $crate::event::serialize::EventSerializer
+                _ser: &mut dyn $crate::event::serialize::EventSerializer
             ) -> ::std::result::Result<(), Self::Error> {
                 match self {
                     $(
-                        expr_enum!(@match $type $(, arg, $args_type)?) => {
-                            $($crate::event::serialize::SerializeEvent::serialize(
-                                &$crate::event::Expr::Imm32($val), ser)?;)?
-                            $(ser.serialize_atom($op)?;)?
-                            expr_enum!(@serialize $(ser, arg, $args_type)?);
+                        enum_expr!(@match $type $(, arg, $args_type)?) => {
+                            enum_expr!(@serialize $(_ser, arg, $args_type)?);
                         }
                     )*
                 }
                 Ok(())
+            }
+
+            fn deserialize(
+                _de: &mut dyn $crate::event::serialize::EventDeserializer,
+                discriminant: $crate::event::serialize::Enum,
+            ) -> ::std::result::Result<Self, Self::Error> {
+                match discriminant {
+                    $(
+                        $(
+                            $crate::event::serialize::Enum::Imm16($val)
+                            | $crate::event::serialize::Enum::Imm32($val)
+                        )?
+                        $($crate::event::serialize::Enum::Atom($op))?
+                        => Ok(Self::$type $( (
+                            <$args_type as $crate::event::serialize::DeserializeEvent>::deserialize(_de)?
+                        ) )?),
+                    )*
+                    $crate::event::serialize::Enum::Atom(a) => {
+                        Err($crate::event::serialize::Error::UnsupportedAtom(a).into())
+                    }
+                    $crate::event::serialize::Enum::Imm16(i) => {
+                        Err($crate::event::serialize::Error::UnrecognizedAtom(i.into()).into())
+                    }
+                    $crate::event::serialize::Enum::Imm32(i) => {
+                        Err($crate::event::serialize::Error::UnrecognizedAtom(i).into())
+                    }
+                }
             }
         }
 

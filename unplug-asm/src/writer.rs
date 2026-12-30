@@ -14,8 +14,8 @@ use std::num::NonZeroU64;
 use unplug::common::{Text, VecText};
 use unplug::data::Resource;
 use unplug::event::block::BlockHints;
-use unplug::event::opcodes::{Atom, CmdOp, ExprOp, MsgOp};
-use unplug::event::serialize::{EventSerializer, Result as SerResult, SerializeEvent};
+use unplug::event::opcodes::{CmdOp, ExprOp, MsgOp};
+use unplug::event::serialize::{Enum, EventSerializer, Result as SerResult, SerializeEvent};
 use unplug::event::{BlockId, Pointer, Script};
 use unplug::globals::Libs;
 use unplug::stage::{Event, Stage};
@@ -201,8 +201,12 @@ impl EventSerializer for AsmSerializer<'_> {
         Ok(())
     }
 
-    fn serialize_atom(&mut self, ty: Atom) -> SerResult<()> {
-        self.push_operand(Operand::Atom(ty));
+    fn serialize_enum(&mut self, val: Enum) -> SerResult<()> {
+        match val {
+            Enum::Imm16(i) => self.push_operand(Operand::I16(i)),
+            Enum::Imm32(i) => self.push_operand(Operand::I32(i)),
+            Enum::Atom(a) => self.push_operand(Operand::Atom(a)),
+        }
         Ok(())
     }
 

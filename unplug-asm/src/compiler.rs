@@ -14,10 +14,10 @@ use std::ops::Deref;
 use std::rc::Rc;
 use std::result::Result as StdResult;
 use unplug::common::VecText;
-use unplug::event::opcodes::{Atom, CmdOp, ExprOp, Ggte, MsgOp, OpcodeMap};
+use unplug::event::opcodes::{CmdOp, ExprOp, Ggte, MsgOp, OpcodeMap};
 use unplug::event::script::Script;
 use unplug::event::serialize::{
-    DeserializeEvent, Error as SerError, EventDeserializer, Result as SerResult,
+    DeserializeEvent, Enum, Error as SerError, EventDeserializer, Result as SerResult,
 };
 use unplug::event::{self, BlockId, Command, Pointer};
 use unplug::globals::{Libs, NUM_LIBS};
@@ -639,11 +639,17 @@ impl EventDeserializer for AsmDeserializer<'_> {
         }
     }
 
-    fn deserialize_atom(&mut self) -> SerResult<Atom> {
-        let operand = self.next_operand().ok_or(Error::ExpectedInteger)?;
+    fn deserialize_enum(&mut self) -> SerResult<Enum> {
+        let operand = self.next_operand().ok_or(SerError::ExpectedEnum)?;
         match **operand {
-            Operand::Atom(op) => Ok(op),
-            _ => Ggte::get(operand.cast()?).map_err(SerError::UnrecognizedAtom),
+            Operand::Atom(op) => Ok(Enum::Atom(op)),
+            Operand::I8(i) => Ok(Enum::Imm16(i.into())),
+            Operand::U8(i) => Ok(Enum::Imm16(i.into())),
+            Operand::I16(i) => Ok(Enum::Imm16(i)),
+            Operand::U16(i) => Ok(Enum::Imm16(i.cast_signed())),
+            Operand::I32(i) => Ok(Enum::Imm32(i)),
+            Operand::U32(i) => Ok(Enum::Imm32(i.cast_signed())),
+            _ => Err(SerError::ExpectedEnum),
         }
     }
 

@@ -4,6 +4,7 @@ use super::serialize::{
     self, DeserializeEvent, EventDeserializer, EventSerializer, SerializeEvent,
 };
 use crate::data::{Atc, Item, Music, Object, Sfx, Sound};
+use crate::event::serialize::Enum;
 use std::convert::{TryFrom, TryInto};
 use std::fmt::{self, Debug};
 use thiserror::Error;
@@ -171,7 +172,7 @@ pub enum Expr {
     /// Evaluates to the address of a sticker's display name (e.g. "Cooking").
     StickerName(Box<Self>),
     /// Retrieves various object-related info (e.g. object direction).
-    Obj(Box<ObjExpr>),
+    Obj(Box<EnumExpr<ObjExpr>>),
     /// Generates a random 15-bit number between 0 and the operand (inclusive).
     Random(Box<Self>),
     /// Calculates `sin(x)`.
@@ -423,7 +424,7 @@ impl DeserializeEvent for Expr {
             ExprOp::Use => Self::Use,
             ExprOp::Hit => Self::Hit,
             ExprOp::StickerName => Self::StickerName(Self::deserialize(de)?.into()),
-            ExprOp::Obj => Self::Obj(ObjExpr::deserialize(de)?.into()),
+            ExprOp::Obj => Self::Obj(EnumExpr::deserialize(de)?.into()),
             ExprOp::Random => Self::Random(Self::deserialize(de)?.into()),
             ExprOp::Sin => Self::Sin(Self::deserialize(de)?.into()),
             ExprOp::Cos => Self::Cos(Self::deserialize(de)?.into()),
@@ -782,7 +783,7 @@ impl Debug for BinaryOp {
     }
 }
 
-expr_enum! {
+enum_expr! {
     type Error = Error;
     pub enum ObjExpr {
         Anim(ObjExprObj) => Atom::Anim,
@@ -1040,6 +1041,80 @@ impl_try_from_expr!(Atc, i16, Error::InvalidAtc);
 impl_try_from_expr!(Item, i16, Error::InvalidItem);
 impl_try_from_expr!(Object, i32, Error::InvalidObject);
 
+/// Trait for values that can be contained inside [EnumExpr].
+/// Use the `expr_enum!` macro instead of implementing this manually.
+pub trait EnumExprValue: Sized {
+    type Error: From<serialize::Error>;
+
+    /// Returns the default discriminant for this value.
+    fn discriminant(&self) -> Enum;
+
+    /// Serializes any data following (not including) the discriminant.
+    fn serialize(&self, ser: &mut dyn EventSerializer) -> std::result::Result<(), Self::Error>;
+
+    /// Deserializes this enum according to `discriminant` and returns it.
+    fn deserialize(
+        de: &mut dyn EventDeserializer,
+        discriminant: Enum,
+    ) -> std::result::Result<Self, Self::Error>;
+}
+
+/// An expression which consists of a discriminator value (integer or atom) followed by
+/// value-specific data.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct EnumExpr<T: EnumExprValue> {
+    discriminant: Enum,
+    value: T,
+}
+
+impl<T: EnumExprValue> EnumExpr<T> {
+    pub fn new(value: T) -> Self {
+        Self { discriminant: value.discriminant(), value }
+    }
+
+    /// Returns the internal discriminant value.
+    #[must_use]
+    pub fn discriminant(&self) -> Enum {
+        self.discriminant
+    }
+
+    /// Returns the inner value.
+    #[must_use]
+    pub fn get(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T: EnumExprValue + Debug> Debug for EnumExpr<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("EnumExpr").field(&self.discriminant).field(&self.value).finish()
+    }
+}
+
+impl<T: EnumExprValue> SerializeEvent for EnumExpr<T> {
+    type Error = T::Error;
+    fn serialize(&self, ser: &mut dyn EventSerializer) -> std::result::Result<(), Self::Error> {
+        ser.serialize_enum(self.discriminant)?;
+        self.value.serialize(ser)?;
+        Ok(())
+    }
+}
+
+impl<T: EnumExprValue> DeserializeEvent for EnumExpr<T> {
+    type Error = T::Error;
+    fn deserialize(de: &mut dyn EventDeserializer) -> std::result::Result<Self, Self::Error> {
+        let discriminant = de.deserialize_enum()?;
+        let value = T::deserialize(de, discriminant)?;
+        Ok(Self { discriminant, value })
+    }
+}
+
+impl<T: EnumExprValue> From<T> for EnumExpr<T> {
+    fn from(value: T) -> Self {
+        Self::new(value)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1053,16 +1128,16 @@ mod tests {
         BinaryOp::new(Expr::Imm32(123), Expr::Imm32(456)).into()
     }
 
-    fn obj_obj_expr() -> Box<ObjExpr> {
-        Box::new(ObjExpr::PosX(ObjExprObj { obj: Expr::Imm32(20000) }))
+    fn obj_obj_expr() -> ObjExpr {
+        ObjExpr::PosX(ObjExprObj { obj: Expr::Imm32(20000) })
     }
 
-    fn obj_pair_expr() -> Box<ObjExpr> {
-        Box::new(ObjExpr::Distance(ObjExprPair { address: Expr::AddressOf(Pointer::Offset(123)) }))
+    fn obj_pair_expr() -> ObjExpr {
+        ObjExpr::Distance(ObjExprPair { address: Expr::AddressOf(Pointer::Offset(123)) })
     }
 
-    fn obj_bone_expr() -> Box<ObjExpr> {
-        Box::new(ObjExpr::BoneX(ObjExprBone { address: Expr::AddressOf(Pointer::Offset(123)) }))
+    fn obj_bone_expr() -> ObjExpr {
+        ObjExpr::BoneX(ObjExprBone { address: Expr::AddressOf(Pointer::Offset(123)) })
     }
 
     fn array_element_expr() -> Box<ArrayElementExpr> {
@@ -1228,9 +1303,9 @@ mod tests {
         assert_reserialize!(Expr::Use);
         assert_reserialize!(Expr::Hit);
         assert_reserialize!(Expr::StickerName(expr()));
-        assert_reserialize!(Expr::Obj(obj_obj_expr()));
-        assert_reserialize!(Expr::Obj(obj_pair_expr()));
-        assert_reserialize!(Expr::Obj(obj_bone_expr()));
+        assert_reserialize!(Expr::Obj(EnumExpr::new(obj_obj_expr()).into()));
+        assert_reserialize!(Expr::Obj(EnumExpr::new(obj_pair_expr()).into()));
+        assert_reserialize!(Expr::Obj(EnumExpr::new(obj_bone_expr()).into()));
         assert_reserialize!(Expr::Random(expr()));
         assert_reserialize!(Expr::Sin(expr()));
         assert_reserialize!(Expr::Cos(expr()));

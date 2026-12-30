@@ -38,8 +38,8 @@ pub enum Error {
     #[error("expected a pointer")]
     ExpectedPointer,
 
-    #[error("expected an atom")]
-    ExpectedAtom,
+    #[error("expected an enum value (integer or atom)")]
+    ExpectedEnum,
 
     #[error("expected text")]
     ExpectedText,
@@ -111,6 +111,14 @@ impl Error {
 from_error_boxed!(Error::Io, io::Error);
 from_error_boxed!(Error::Text, text::Error);
 
+/// An enum discriminant, which can be an integer or an atom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enum {
+    Imm16(i16),
+    Imm32(i32),
+    Atom(Atom),
+}
+
 /// An object which can serialize event data.
 pub trait EventSerializer {
     /// Serializes a signed 8-bit integer.
@@ -134,8 +142,8 @@ pub trait EventSerializer {
     /// Serializes a pointer.
     fn serialize_pointer(&mut self, ptr: Pointer) -> Result<()>;
 
-    /// Serializes an atom expression.
-    fn serialize_atom(&mut self, atom: Atom) -> Result<()>;
+    /// Serializes an enum discriminant.
+    fn serialize_enum(&mut self, val: Enum) -> Result<()>;
 
     /// Serializes a text string.
     fn serialize_text(&mut self, text: &VecText) -> Result<()>;
@@ -188,8 +196,8 @@ pub trait EventDeserializer {
     /// Deserializes a pointer and returns it.
     fn deserialize_pointer(&mut self) -> Result<Pointer>;
 
-    /// Deserializes an atom expression and returns it.
-    fn deserialize_atom(&mut self) -> Result<Atom>;
+    /// Deserializes an enum discriminant and returns it.
+    fn deserialize_enum(&mut self) -> Result<Enum>;
 
     /// Deserializes a text string and returns it.
     fn deserialize_text(&mut self) -> Result<VecText>;
@@ -225,7 +233,7 @@ pub trait EventDeserializer {
 /// An object which can be serialized to an `EventSerializer`.
 pub trait SerializeEvent: Sized {
     /// The error type returned from `serialize()`.
-    type Error;
+    type Error: From<Error>;
 
     /// Serialize this object's event data.
     fn serialize(&self, ser: &mut dyn EventSerializer) -> std::result::Result<(), Self::Error>;
@@ -234,7 +242,7 @@ pub trait SerializeEvent: Sized {
 /// An object which can be deserialized from an `EventDeserializer`.
 pub trait DeserializeEvent: Sized {
     /// The error type returned from `deserialize()`.
-    type Error;
+    type Error: From<Error>;
 
     /// Deserialize this type and return it.
     fn deserialize(de: &mut dyn EventDeserializer) -> std::result::Result<Self, Self::Error>;
@@ -264,7 +272,7 @@ impl_serialize!(u16, serialize_u16, deserialize_u16, *);
 impl_serialize!(i32, serialize_i32, deserialize_i32, *);
 impl_serialize!(u32, serialize_u32, deserialize_u32, *);
 impl_serialize!(Pointer, serialize_pointer, deserialize_pointer, *);
-impl_serialize!(Atom, serialize_atom, deserialize_atom, *);
+impl_serialize!(Enum, serialize_enum, deserialize_enum, *);
 impl_serialize!(VecText, serialize_text, deserialize_text);
 
 /// A value used by `SimpleSerializer` and `SimpleDeserializer`.
@@ -277,7 +285,7 @@ pub enum SerializedValue {
     I32(i32),
     U32(u32),
     Pointer(Pointer),
-    Atom(Atom),
+    Enum(Enum),
     Text(VecText),
     BeginExpr(ExprOp),
     EndExpr,
@@ -350,8 +358,8 @@ impl EventSerializer for SimpleSerializer {
         Ok(())
     }
 
-    fn serialize_atom(&mut self, atom: Atom) -> Result<()> {
-        self.values.push(SerializedValue::Atom(atom));
+    fn serialize_enum(&mut self, val: Enum) -> Result<()> {
+        self.values.push(SerializedValue::Enum(val));
         Ok(())
     }
 
@@ -493,12 +501,12 @@ impl<I: IntoIterator<Item = SerializedValue>> EventDeserializer for SimpleDeseri
         .ok_or(Error::ExpectedPointer)
     }
 
-    fn deserialize_atom(&mut self) -> Result<Atom> {
+    fn deserialize_enum(&mut self) -> Result<Enum> {
         self.read(|v| match v {
-            SerializedValue::Atom(a) => Ok(a),
+            SerializedValue::Enum(e) => Ok(e),
             other => Err(other),
         })
-        .ok_or(Error::ExpectedAtom)
+        .ok_or(Error::ExpectedEnum)
     }
 
     fn deserialize_text(&mut self) -> Result<VecText> {
@@ -588,7 +596,7 @@ mod tests {
             SerializedValue::I32(5),
             SerializedValue::U32(6),
             SerializedValue::Pointer(Pointer::Offset(7)),
-            SerializedValue::Atom(Atom::Color),
+            SerializedValue::Enum(Enum::Atom(Atom::Color)),
             SerializedValue::Text(VecText::encode("Hello!").unwrap()),
             SerializedValue::U32(8),
             SerializedValue::BeginExpr(ExprOp::Result1),
@@ -613,7 +621,7 @@ mod tests {
         ser.serialize_u32(6).unwrap();
         ser.serialize_pointer(Pointer::Offset(7)).unwrap();
 
-        ser.serialize_atom(Atom::Color).unwrap();
+        ser.serialize_enum(Enum::Atom(Atom::Color)).unwrap();
         ser.serialize_text(&VecText::encode("Hello!").unwrap()).unwrap();
         ser.serialize_rgba(8).unwrap();
 
@@ -647,7 +655,7 @@ mod tests {
         // Make sure errors don't desync the stream.
         assert!(de.deserialize_i8().is_err());
 
-        assert_eq!(de.deserialize_atom().unwrap(), Atom::Color);
+        assert_eq!(de.deserialize_enum().unwrap(), Enum::Atom(Atom::Color));
         assert_eq!(de.deserialize_text().unwrap(), VecText::encode("Hello!").unwrap());
         assert_eq!(de.deserialize_rgba().unwrap(), 8);
 

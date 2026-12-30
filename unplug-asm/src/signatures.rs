@@ -443,9 +443,9 @@ mod tests {
     use std::process::ExitCode;
     use unplug::common::VecText;
     use unplug::event::msg::MsgArgs;
-    use unplug::event::opcodes::{ExprOp, Ggte, MsgOp, OpcodeMap};
+    use unplug::event::opcodes::{ExprOp, MsgOp};
     use unplug::event::serialize::{
-        DeserializeEvent, Error as SerError, EventDeserializer, Result as SerResult,
+        DeserializeEvent, Enum, Error as SerError, EventDeserializer, Result as SerResult,
     };
     use unplug::event::{Command, Expr, Pointer};
 
@@ -456,6 +456,7 @@ mod tests {
     #[derive(Debug, Copy, Clone)]
     enum Value {
         Integer(i16),
+        Atom(Atom),
         Command(CmdOp),
         Expr(ExprOp),
         Message(MsgOp),
@@ -582,9 +583,8 @@ mod tests {
                             values.push(Value::Integer(j));
                         }
                     }
-                    ArgSignature::Atom(t) => {
-                        values.push(Value::Expr(ExprOp::Imm32));
-                        values.push(Value::Integer(Ggte::value(t).unwrap() as i16));
+                    ArgSignature::Atom(a) => {
+                        values.push(Value::Atom(a));
                     }
                     ArgSignature::Literal(i) => {
                         values.push(Value::Expr(ExprOp::Imm32));
@@ -632,13 +632,12 @@ mod tests {
             }
         }
 
-        fn deserialize_atom(&mut self) -> SerResult<Atom> {
-            match self.begin_expr()? {
-                ExprOp::Imm32 => {
-                    let value = self.deserialize_i32()?;
-                    Ggte::get(value).map_err(SerError::UnrecognizedAtom)
-                }
-                _ => Err(SerError::ExpectedAtom),
+        fn deserialize_enum(&mut self) -> SerResult<Enum> {
+            match self.next() {
+                Some(Value::Atom(a)) => Ok(Enum::Atom(a)),
+                Some(Value::Expr(ExprOp::Imm16)) => Ok(Enum::Imm16(self.next_integer()?)),
+                Some(Value::Expr(ExprOp::Imm32)) => Ok(Enum::Imm32(self.next_integer()?)),
+                _ => Err(SerError::ExpectedEnum),
             }
         }
 

@@ -4,7 +4,7 @@ use super::subroutine::{SubroutineEffects, SubroutineInfoMap};
 use super::value::{ArrayKind, Definition, DefinitionMap, Label, Value, ValueKind};
 use super::{Error, Result};
 use crate::event::command::*;
-use crate::event::expr::{ArrayElementExpr, BinaryOp, Expr, ObjExpr, SetExpr};
+use crate::event::expr::{ArrayElementExpr, BinaryOp, EnumExpr, Expr, ObjExpr, SetExpr};
 use crate::event::msg::{MsgArgs, MsgCommand};
 use crate::event::{BlockId, Pointer};
 use arrayvec::ArrayVec;
@@ -304,8 +304,8 @@ impl<'g> LiveState<'g> {
         Ok(())
     }
 
-    fn analyze_read(&mut self, arg: &ReadType) -> Result<()> {
-        match arg {
+    fn analyze_read(&mut self, arg: &EnumExpr<ReadType>) -> Result<()> {
+        match arg.get() {
             ReadType::Anim(anim) => {
                 self.analyze_expr(&anim.obj);
                 self.analyze_reference(ValueKind::String, &anim.path);
@@ -490,8 +490,8 @@ impl<'g> LiveState<'g> {
         }
     }
 
-    fn analyze_obj(&mut self, expr: &ObjExpr) -> LiveValue {
-        match expr {
+    fn analyze_obj(&mut self, expr: &EnumExpr<ObjExpr>) -> LiveValue {
+        match expr.get() {
             ObjExpr::Anim(arg)
             | ObjExpr::Dir(arg)
             | ObjExpr::PosX(arg)
