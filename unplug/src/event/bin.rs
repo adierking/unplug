@@ -45,8 +45,13 @@ impl<W: Write + WritePointer + Seek> BinSerializer<W> {
 
     /// Serializes an immediate value expression.
     fn serialize_imm_expr(&mut self, value: i32) -> Result<()> {
-        self.begin_expr(ExprOp::Imm32)?;
-        self.serialize_i32(value)?;
+        if let Ok(value16) = value.try_into() {
+            self.begin_expr(ExprOp::Imm16)?;
+            self.serialize_i16(value16)?;
+        } else {
+            self.begin_expr(ExprOp::Imm32)?;
+            self.serialize_i32(value)?;
+        }
         self.end_expr()
     }
 }
