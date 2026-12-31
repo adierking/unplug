@@ -28,6 +28,7 @@ use unplug_asm::span::Spanned;
 use unplug_asm::writer::Options as WriterOptions;
 
 const GLOBALS_NAME: &str = "globals";
+const UNKNOWN_NAME: &str = "unknown";
 const SCRIPT_EXTENSION: &str = "us";
 
 fn make_writer_options(settings: &DisassembleSettings) -> WriterOptions {
@@ -56,17 +57,32 @@ fn command_disassemble(ctx: Context, args: DisassembleArgs) -> Result<()> {
 }
 
 /// Gets the file name to use for a stage, including the extension.
+///
+/// This is designed so that when the files are sorted, globals is at the top, followed by the
+/// regular stages, then the dev stages:
+///
+/// - Regular stages use "s{id}_{name}.us"
+/// - Unnamed stages use "s{id}_unknown.us"
+/// - Dev stages use "z{id}_{name}.us"
 fn stage_filename(id: StageId) -> String {
-    // Remove unimportant characters (e.g. "(debug)" -> "debug")
-    static REMOVE_CHARS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[^A-Za-z0-9\s\-]+").unwrap());
-    let removed = REMOVE_CHARS.replace_all(id.title(), "");
+    let name = if !id.title().starts_with("stage") {
+        // Remove unimportant characters (e.g. "(debug)" -> "debug")
+        static REMOVE_CHARS: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"[^A-Za-z0-9\s\-]+").unwrap());
+        let removed = REMOVE_CHARS.replace_all(id.title(), "");
 
-    // Convert separators to underscores (e.g. "chibi-house" -> "chibi_house")
-    static UNDERSCORE_CHARS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[^A-Za-z0-9_]+").unwrap());
-    let replaced = UNDERSCORE_CHARS.replace_all(&removed, "_");
-    format!("{}.{}", replaced, SCRIPT_EXTENSION).to_lowercase()
+        // Convert separators to underscores (e.g. "chibi-house" -> "chibi_house")
+        static UNDERSCORE_CHARS: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"[^A-Za-z0-9_]+").unwrap());
+        UNDERSCORE_CHARS.replace_all(&removed, "_").into_owned()
+    } else {
+        UNKNOWN_NAME.to_owned()
+    };
+    if id.is_dev() {
+        format!("z{:03}_{}.{}", i32::from(id), name, SCRIPT_EXTENSION).to_lowercase()
+    } else {
+        format!("s{:02}_{}.{}", i32::from(id), name, SCRIPT_EXTENSION).to_lowercase()
+    }
 }
 
 /// The `script disassemble-all` CLI command.
@@ -74,9 +90,10 @@ pub fn command_disassemble_all(ctx: Context, args: DisassembleAllArgs) -> Result
     let mut ctx = ctx.open_read()?;
     fs::create_dir_all(&args.output)?;
 
-    info!("Disassembling script globals");
+    let libs_out_name = format!("{}.{}", GLOBALS_NAME, SCRIPT_EXTENSION);
+    info!("Disassembling: globals.bin -> {libs_out_name}");
     let libs = ctx.read_globals()?.read_libs()?;
-    let libs_out = Path::join(&args.output, format!("{}.{}", GLOBALS_NAME, SCRIPT_EXTENSION));
+    let libs_out = Path::join(&args.output, libs_out_name);
     let libs_writer = BufWriter::new(File::create(libs_out)?);
     let libs_program = asm::disassemble_globals(&libs)?;
     let options = make_writer_options(&args.settings);
