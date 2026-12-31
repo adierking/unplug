@@ -25,6 +25,9 @@ pub enum Error {
     #[error("unrecognized object id: {0}")]
     UnrecognizedObject(i32),
 
+    #[error("file offset is larger than 32 bits: {0:#x}")]
+    OffsetOverflow(u64),
+
     #[error("cannot read a stage without analyzing globals.bin first")]
     MissingGlobals,
 

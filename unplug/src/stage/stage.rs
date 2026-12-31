@@ -9,6 +9,7 @@ use byteorder::{BE, ByteOrder, LE, ReadBytesExt, WriteBytesExt};
 use std::io::{Read, SeekFrom, Write};
 use std::iter::FusedIterator;
 use std::num::NonZeroU32;
+use tracing::trace;
 
 const HEADER_SIZE: u32 = 52;
 
@@ -18,6 +19,9 @@ const EXPECTED_OBJECTS_OFFSET: u32 = EXPECTED_SETTINGS_OFFSET + SETTINGS_SIZE;
 
 /// The number of global events in a stage file.
 const NUM_EVENTS: u32 = 6;
+
+/// Bytes that appear at the end of each stage file.
+const EOF_MARKER: &[u8] = &[0xff, 0xff, 0xff, 0xff];
 
 #[derive(Debug, Clone, Default)]
 struct Header {
@@ -471,10 +475,9 @@ impl Stage {
         };
 
         let globals = libs.script.analysis().ok_or(Error::MissingGlobals)?;
-        let script_start =
-            reader.stream_position()?.try_into().expect("stage script start offset overflow");
-        let script_end =
-            reader.seek(SeekFrom::End(0))?.try_into().expect("stage script end offset overflow");
+        let offset = reader.stream_position()?;
+        let script_start = offset.try_into().map_err(|_| Error::OffsetOverflow(offset))?;
+        let script_end = Self::find_eof(reader)?;
         let mut script = ScriptReader::with_globals(reader, globals, script_start, script_end);
         let on_prologue = header.on_prologue.map(|o| script.add_event(o.get())).transpose()?;
         let on_startup = header.on_startup.map(|o| script.add_event(o.get())).transpose()?;
@@ -502,6 +505,29 @@ impl Stage {
             unk_2c,
             unk_30,
         })
+    }
+
+    fn find_eof<R: ReadSeek + ?Sized>(reader: &mut R) -> Result<u32> {
+        // The stage files shipped with the game all end in `ff ff ff ff`. It's unclear why, because
+        // the game never reads this marker. One possibility is that it prevents script code without
+        // a return at the end from executing past the end of the file.
+        //
+        // Allowing this to be included in scripts is confusing. However, Unplug 0.6 and earlier
+        // discard this marker, and it's not necessary for stage files to function, so we have to be
+        // able to handle stages without it. Check if it's at the end and exclude it from the script
+        // region if so.
+        let mut marker = [0; 4];
+        if let Ok(offset) = reader.seek(SeekFrom::End(-4))
+            && reader.read_exact(&mut marker).is_ok()
+            && marker == EOF_MARKER
+        {
+            trace!("Found EOF marker at {offset:#x}");
+            offset.try_into().map_err(|_| Error::OffsetOverflow(offset))
+        } else {
+            let size = reader.seek(SeekFrom::End(0))?;
+            trace!("No EOF marker found");
+            size.try_into().map_err(|_| Error::OffsetOverflow(size))
+        }
     }
 }
 
@@ -542,6 +568,7 @@ impl<W: WriteSeek + ?Sized> WriteTo<W> for Stage {
         }
 
         let offsets = ScriptWriter::new(&self.script).write_to(&mut writer)?;
+        writer.write_all(EOF_MARKER)?; // See find_eof()
         let end_offset = writer.stream_position()?;
 
         let resolve_event = |b| NonZeroU32::new(offsets.get(b));
