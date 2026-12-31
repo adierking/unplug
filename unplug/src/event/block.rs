@@ -55,6 +55,8 @@ bitflags! {
     pub struct BlockHints: u8 {
         /// The block is not reachable from any entry point.
         const UNUSED = 1 << 0;
+        /// The block contains bytes which are known to be invalid code.
+        const INVALID = 1 << 1;
     }
 }
 

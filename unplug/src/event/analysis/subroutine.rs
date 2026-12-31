@@ -77,7 +77,7 @@ impl SubroutineInfo {
     /// with the results.
     fn find_calls(&mut self, blocks: &[Block]) {
         for &id in &self.postorder {
-            let commands = id.get(blocks).commands().expect("expected a code block");
+            let Some(commands) = id.get(blocks).commands() else { continue };
             for cmd in commands {
                 if let Command::Run(ptr) = cmd {
                     if let Pointer::Block(entry_point) = *ptr {

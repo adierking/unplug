@@ -54,6 +54,11 @@ impl BlockInfoMap {
         if id.index() < self.blocks.len() { id.get(&self.blocks).as_ref() } else { None }
     }
 
+    /// Gets a mutable block from the map, or `None` if there is no info defined for it.
+    pub(super) fn get_mut(&mut self, id: BlockId) -> Option<&mut BlockInfo> {
+        if id.index() < self.blocks.len() { id.get_mut(&mut self.blocks).as_mut() } else { None }
+    }
+
     /// Inserts a block into the map.
     pub(super) fn insert(&mut self, info: BlockInfo) {
         info.id.get_mut(&mut self.blocks).replace(info);
@@ -64,12 +69,18 @@ impl Index<BlockId> for BlockInfoMap {
     type Output = BlockInfo;
 
     fn index(&self, index: BlockId) -> &Self::Output {
-        index.get(&self.blocks).as_ref().unwrap()
+        match self.get(index) {
+            Some(info) => info,
+            None => panic!("No block info for block {index:?}"),
+        }
     }
 }
 
 impl IndexMut<BlockId> for BlockInfoMap {
     fn index_mut(&mut self, index: BlockId) -> &mut Self::Output {
-        index.get_mut(&mut self.blocks).as_mut().unwrap()
+        match self.get_mut(index) {
+            Some(info) => info,
+            None => panic!("No block info for block {index:?}"),
+        }
     }
 }

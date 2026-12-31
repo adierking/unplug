@@ -390,6 +390,9 @@ impl<'a> ProgramBuilder<'a> {
             if sblock.hints.contains(BlockHints::UNUSED) {
                 pblock.flags.insert(BlockFlags::UNUSED);
             }
+            if sblock.hints.contains(BlockHints::INVALID) {
+                pblock.flags.insert(BlockFlags::INVALID);
+            }
             pblock.next = sblock.next;
         }
         self.program.mark_subroutines();
@@ -573,7 +576,7 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
             if block.is_empty() {
                 continue;
             }
-            // To help organize things better, print two empty lines before data blocks,
+            // To help organize things better, print two empty lines before valid data blocks,
             // subroutines, and unused blocks preceding a subroutine. Unused blocks in the middle of
             // a subroutine should not have separators or else this makes the code harder to read.
             let write_separator = if block.flags.contains(BlockFlags::UNUSED) {
@@ -586,7 +589,8 @@ impl<'a, W: Write> ProgramWriter<'a, W> {
                     false
                 }
             } else {
-                block.flags.contains(BlockFlags::SUBROUTINE) || block.is_data()
+                block.flags.contains(BlockFlags::SUBROUTINE)
+                    || (block.is_data() && !block.flags.contains(BlockFlags::INVALID))
             };
             if !first && write_separator {
                 self.write_line()?;

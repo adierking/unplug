@@ -354,6 +354,8 @@ bitflags! {
         const ENTRY_POINT = 1 << 1;
         /// The block is not reachable from any entry point.
         const UNUSED = 1 << 2;
+        /// The block contains bytes which are known to be invalid code.
+        const INVALID = 1 << 3;
     }
 }
 

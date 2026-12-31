@@ -182,13 +182,14 @@ impl<'g> ScriptAnalyzer<'g> {
             if self.blocks.get(id).is_some() {
                 continue;
             }
-            let commands = id.get(blocks).commands().expect("expected a code block");
             let mut state = match self.globals {
                 Some(globals) => LiveState::with_globals(globals),
                 None => LiveState::new(),
             };
-            for cmd in commands {
-                state.analyze_command(cmd, &self.subs)?;
+            if let Some(commands) = id.get(blocks).commands() {
+                for cmd in commands {
+                    state.analyze_command(cmd, &self.subs)?;
+                }
             }
             self.blocks.insert(state.into_block(id, &mut self.defs));
         }

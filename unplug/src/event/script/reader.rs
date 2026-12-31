@@ -286,10 +286,6 @@ impl<'r, 'g> ScriptReader<'r, 'g> {
     fn read_command(&mut self, commands: &mut Vec<Command>, offset: u32) -> Result<bool> {
         let mut command = match Command::deserialize(&mut self.deserializer) {
             Ok(c) => c,
-            Err(e) if Self::is_known_error(&e, offset) => {
-                debug!("Ignoring block with known invalid code at {:#x}", offset);
-                Command::Abort
-            }
             Err(e) => return Err(Error::ReadCommand { source: e.into(), offset }),
         };
         // Split new blocks for any edges and convert control flow targets to block IDs for the
@@ -387,7 +383,15 @@ impl<'r, 'g> ScriptReader<'r, 'g> {
         let mut offsets = vec![];
         let mut keep_going = true;
         while keep_going && offset < end_offset {
-            keep_going = read(self, offset)?;
+            keep_going = match read(self, offset) {
+                Ok(k) => k,
+                Err(e) => {
+                    self.try_recover(e)?;
+                    let error_block_id = self.split(offset, BlockKind::Array(ArrayKind::U8))?;
+                    error_block_id.get_mut(&mut self.blocks).hints.insert(BlockHints::INVALID);
+                    break;
+                }
+            };
             offsets.push(offset);
             offset = self.offset()?;
         }
@@ -518,8 +522,9 @@ impl<'r, 'g> ScriptReader<'r, 'g> {
         }
     }
 
-    /// Returns whether a command error is "known" and should be ignored.
-    fn is_known_error(err: &command::Error, offset: u32) -> bool {
+    /// Tries to recover from a known error in script bytecode. Fails if the error is not known
+    /// (returning the original error) or the attempted recovery failed.
+    fn try_recover(&mut self, err: Error) -> Result<()> {
         // This is a workaround for stage06 (the bedroom) actually having invalid code in it. Around
         // this offset, we see these byte sequences:
         //
@@ -543,16 +548,18 @@ impl<'r, 'g> ScriptReader<'r, 'g> {
         // developers made a copy-and-paste error which their compiler didn't detect, and this block
         // just never happens to run? Experimentally, forcing the game to execute this block results
         // in a crash.
-        //
-        // Regardless, it isn't our job to fix the game, but it would also be silly to reject the
-        // entire file for this. Returning true here produces an Abort command so we can keep
-        // reading the other blocks in the file.
-        if offset == 0x13cf3
-            && let command::Error::Serialize(err) = err
+        if let Error::ReadCommand { source, offset } = &err
+            && let command::Error::Serialize(err) = &**source
+            && matches!(**err, serialize::Error::UnrecognizedExpr(45))
         {
-            return matches!(**err, serialize::Error::UnrecognizedExpr(45));
+            // We can't hardcode the offset here because otherwise editing something else in the
+            // file will prevent us from recovering.
+            debug!("Skipping over known-bad command at {offset:#x}");
+            self.split(offset + 9, BlockKind::Code)?;
+            Ok(())
+        } else {
+            Err(err)
         }
-        false
     }
 
     /// Returns the current file offset.

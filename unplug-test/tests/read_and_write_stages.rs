@@ -79,7 +79,7 @@ static STAGE_INFO: &[StageInfo] = &[
     StageInfo { id: StageId::Ahk, objects: 110, blocks: 82 },
     StageInfo { id: StageId::Backyard, objects: 329, blocks: 2575 },
     StageInfo { id: StageId::Basement, objects: 273, blocks: 1434 },
-    StageInfo { id: StageId::Bedroom, objects: 383, blocks: 2468 },
+    StageInfo { id: StageId::Bedroom, objects: 383, blocks: 2469 },
     StageInfo { id: StageId::BedroomPast, objects: 131, blocks: 129 },
     StageInfo { id: StageId::ChibiHouse, objects: 87, blocks: 987 },
     StageInfo { id: StageId::ChibiManual, objects: 3, blocks: 211 },
