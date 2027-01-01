@@ -571,7 +571,7 @@ enum_expr! {
         Mono => Atom::Mono,
         Scale(CheckScaleArgs { obj }) => Atom::Scale,
         Cue => Atom::Cue,
-        Unk246(CheckUnk246Args { val }) => Atom::Unk246,
+        Unk246(CheckUnk246Args { val }) => Atom::Movie,
     }
 }
 

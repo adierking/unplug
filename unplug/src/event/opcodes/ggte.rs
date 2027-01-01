@@ -173,7 +173,7 @@ opcodes! {
         Unk243 = 243, // f3
         Scale = 244, // f4
         Cue = 245, // f5
-        Unk246 = 246, // f6
+        Movie = 246, // f6
         Unk247 = 247, // f7
         Unk248 = 248, // f8
         Unk249 = 249, // f9

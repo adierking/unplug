@@ -142,7 +142,7 @@ macro_rules! opcode_names {
     {
         $(
             $type:ty {
-                $($value:ident => $name:literal),*
+                $($value:ident => $name:literal $(| $alias:literal)*),*
                 $(,)*
             }
         )*
@@ -151,7 +151,10 @@ macro_rules! opcode_names {
             impl NamedOpcode for $type {
                 fn get(name: &str) -> Option<Self> {
                     static VALUES: phf::Map<&'static str, $type> = phf_map! {
-                        $($name => <$type>::$value),*
+                        $(
+                            $name => <$type>::$value,
+                            $($alias => <$type>::$value,)*
+                        )*
                     };
                     VALUES.get(name).copied()
                 }
@@ -326,7 +329,7 @@ opcode_names! {
         Unk243 => "@unk243",
         Scale => "@scale",
         Cue => "@cue",
-        Unk246 => "@unk246",
+        Movie => "@movie" | "@unk246",
         Unk247 => "@unk247",
         Unk248 => "@unk248",
         Unk249 => "@unk249",
