@@ -124,6 +124,5 @@ There are lots of ways you can contribute to the project:
 - Build higher-level tools (e.g. GUIs) on top of Unplug
 - Make and share cool mods!
 
-No AI-generated code, documentation, issues, or comments will be accepted. Using AI for
-reverse-engineering is allowed provided that you disclose it and can demonstrate that you understand
-the results in your own words.
+Unplug is developed without any form of assistance from LLMs. Contributions which include output
+from LLMs or other generative AI tools will be rejected.
