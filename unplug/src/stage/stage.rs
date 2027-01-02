@@ -6,6 +6,7 @@ use crate::event::block_id::BlockId;
 use crate::event::script::{Script, ScriptReader, ScriptWriter};
 use crate::globals::Libs;
 use byteorder::{BE, ByteOrder, LE, ReadBytesExt, WriteBytesExt};
+use num_enum::{IntoPrimitive, TryFromPrimitive};
 use std::io::{Read, SeekFrom, Write};
 use std::iter::FusedIterator;
 use std::num::NonZeroU32;
@@ -87,56 +88,97 @@ impl<W: Write + ?Sized> WriteTo<W> for Header {
     }
 }
 
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, IntoPrimitive, TryFromPrimitive)]
+#[repr(i16)]
+pub enum CameraMode {
+    /// Follows the player, but zoomed out and tilted down at a fixed angle.
+    Far = 0,
+    /// Default camera (follows the player).
+    #[default]
+    Default = 1,
+    /// Centered on a point defined by script code.
+    Centered = 2,
+    Unk3 = 3,
+    /// Overhead map camera.
+    Map = 4,
+    /// First-person view (Chibi-Vision).
+    FirstPerson = 5,
+    /// Fixed position and angle. (???)
+    Fixed = 6,
+    Unk7 = 7,
+    /// Rotates to be directly behind the player at all times.
+    Behind = 8,
+    Unk9 = 9,
+    /// Like Far, but fixed in place. (???)
+    FarFixed = 10,
+    /// Side view (like in the drain).
+    Side = 11,
+}
+
 const SETTINGS_SIZE: u32 = 20;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Settings {
-    pub unk_00: i32,
+    // 0 in all stages
+    pub unk_00: u32,
+    // 1 in all stages (lighting-related?)
     pub unk_04: u8,
+    // 0x40 in all stages (shadow flags?)
     pub unk_05: u8,
-    pub unk_06: i16,
+    /// Initial camera mode.
+    pub camera: CameraMode,
+    // 100 in all stages except hori, which sets it to 33
     pub unk_08: u8,
+    // 75 in all stages except stage00 and stage19, which both set it to 30
     pub unk_09: u8,
+    /// Base index for item object flags in the save data.
+    /// For all regular stages this is just the stage number multiplied by 136.
     pub item_flags_base: i16,
+    /// Base index for coin object flags in the save data.
+    /// For all regular stages this is just the stage number multiplied by 136.
     pub coin_flags_base: i16,
+    /// Base index for dust object flags in the save data.
+    /// For all regular stages this is just the stage number multiplied by 136.
     pub dust_flags_base: i16,
-    pub unk_10: i16,
-    pub unk_12: i16,
+    // true in stage22 (Mother Spider), false everywhere else
+    pub unk_10: bool,
 }
 
 impl<R: Read + ?Sized> ReadFrom<R> for Settings {
     type Error = Error;
     fn read_from(reader: &mut R) -> Result<Self> {
-        Ok(Self {
-            unk_00: reader.read_i32::<BE>()?,
+        let settings = Self {
+            unk_00: reader.read_u32::<BE>()?,
             unk_04: reader.read_u8()?,
             unk_05: reader.read_u8()?,
-            unk_06: reader.read_i16::<BE>()?,
+            camera: CameraMode::try_from_primitive(reader.read_i16::<BE>()?)
+                .map_err(|e| Error::InvalidCameraMode(e.number))?,
             unk_08: reader.read_u8()?,
             unk_09: reader.read_u8()?,
             item_flags_base: reader.read_i16::<BE>()?,
             coin_flags_base: reader.read_i16::<BE>()?,
             dust_flags_base: reader.read_i16::<BE>()?,
-            unk_10: reader.read_i16::<BE>()?,
-            unk_12: reader.read_i16::<BE>()?,
-        })
+            unk_10: reader.read_u8()? != 0,
+        };
+        let _padding = reader.read_u24::<BE>()?;
+        Ok(settings)
     }
 }
 
 impl<W: Write + ?Sized> WriteTo<W> for Settings {
     type Error = Error;
     fn write_to(&self, writer: &mut W) -> Result<()> {
-        writer.write_i32::<BE>(self.unk_00)?;
+        writer.write_u32::<BE>(self.unk_00)?;
         writer.write_u8(self.unk_04)?;
         writer.write_u8(self.unk_05)?;
-        writer.write_i16::<BE>(self.unk_06)?;
+        writer.write_i16::<BE>(self.camera.into())?;
         writer.write_u8(self.unk_08)?;
         writer.write_u8(self.unk_09)?;
         writer.write_i16::<BE>(self.item_flags_base)?;
         writer.write_i16::<BE>(self.coin_flags_base)?;
         writer.write_i16::<BE>(self.dust_flags_base)?;
-        writer.write_i16::<BE>(self.unk_10)?;
-        writer.write_i16::<BE>(self.unk_12)?;
+        writer.write_u8(self.unk_10.into())?;
+        writer.write_u24::<BE>(0)?; // Padding
         Ok(())
     }
 }
@@ -442,6 +484,7 @@ impl Stage {
 
         reader.seek(SeekFrom::Start(header.settings_offset as u64))?;
         let settings = Settings::read_from(reader)?;
+        trace!("Stage settings: {settings:?}");
 
         reader.seek(SeekFrom::Start(header.objects_offset as u64))?;
         let mut objects = NonNoneList::<ObjectPlacement>::read_from(reader)?.into_vec();

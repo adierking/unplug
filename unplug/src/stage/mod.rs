@@ -19,6 +19,9 @@ pub enum Error {
     #[error("invalid stage header")]
     InvalidHeader,
 
+    #[error("invalid camera mode: {0}")]
+    InvalidCameraMode(i16),
+
     #[error("invalid object index: {0}")]
     InvalidObjectIndex(i32),
 
