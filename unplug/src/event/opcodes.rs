@@ -298,7 +298,7 @@ pub enum Atom {
     Real,
     Cam,
     Hud,
-    Unk227,
+    PointTo,
     Distance,
     Unk229,
     Unk230,

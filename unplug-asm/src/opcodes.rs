@@ -310,7 +310,7 @@ opcode_names! {
         Real => "@real",
         Cam => "@cam",
         Hud => "@hud",
-        Unk227 => "@unk227",
+        PointTo => "@point_to" | "@unk227",
         Distance => "@distance",
         Unk229 => "@unk229",
         Unk230 => "@unk230",

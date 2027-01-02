@@ -154,7 +154,7 @@ opcodes! {
         Real = 224, // e0
         Cam = 225, // e1
         Hud = 226, // e2
-        Unk227 = 227, // e3
+        PointTo = 227, // e3
         Distance = 228, // e4
         Unk229 = 229, // e5
         Unk230 = 230, // e6

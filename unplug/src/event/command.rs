@@ -520,7 +520,7 @@ enum_expr! {
         Reset(CameraResetArgs { val1, val2 }) => Atom::Reset,
         Unk211(CameraUnk211Args { val1, val2, val3, val4 }) => Atom::Unk211,
         Lead(CameraLeadArgs { val }) => Atom::Lead,
-        Unk227(CameraUnk227Args { val1, val2, val3, val4, val5 }) => Atom::Unk227,
+        PointTo(CameraPointToArgs { val1, val2, val3, val4, val5 }) => Atom::PointTo,
         Unk228(CameraDistanceArgs { val1, val2, val3 }) => Atom::Distance,
         Unk229(CameraUnk229Args { val1, val2, val3 }) => Atom::Unk229,
         Unk230 => Atom::Unk230,
@@ -645,7 +645,7 @@ enum_expr! {
     pub enum LightType {
         Pos(LightPosArgs { x, y, z }) => Atom::Pos,
         Color(LightColorArgs { r, g, b }) => Atom::Color,
-        Unk227(LightUnk227Args { val1, val2, val3 }) => Atom::Unk227,
+        PointTo(LightPointToArgs { val1, val2, val3 }) => Atom::PointTo,
     }
 }
 
