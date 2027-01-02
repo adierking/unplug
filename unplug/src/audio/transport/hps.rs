@@ -289,8 +289,8 @@ mod tests {
         assert_eq!(ch.address.loop_address, 1);
         assert_eq!(ch.address.end_address, 3);
         assert_eq!(ch.address.current_address, 2);
-        for i in 0..16 {
-            assert_eq!(ch.adpcm.coefficients[i], (i + 1) as i16);
+        for (i, coeff) in ch.adpcm.coefficients.into_iter().enumerate() {
+            assert_eq!(coeff, (i + 1) as i16);
         }
         assert_eq!(ch.adpcm.gain, 4);
         assert_eq!(ch.adpcm.context.predictor_and_scale, 5);
@@ -349,8 +349,8 @@ mod tests {
         assert_eq!(ch0.address.loop_address, 1);
         assert_eq!(ch0.address.end_address, 3);
         assert_eq!(ch0.address.current_address, 2);
-        for i in 0..16 {
-            assert_eq!(ch0.adpcm.coefficients[i], (i + 1) as i16);
+        for (i, coeff) in ch0.adpcm.coefficients.into_iter().enumerate() {
+            assert_eq!(coeff, (i + 1) as i16);
         }
         assert_eq!(ch0.adpcm.gain, 4);
         assert_eq!(ch0.adpcm.context.predictor_and_scale, 5);
@@ -362,8 +362,8 @@ mod tests {
         assert_eq!(ch1.address.loop_address, 8);
         assert_eq!(ch1.address.end_address, 10);
         assert_eq!(ch1.address.current_address, 9);
-        for i in 0..16 {
-            assert_eq!(ch1.adpcm.coefficients[i], (i + 1) as i16);
+        for (i, coeff) in ch1.adpcm.coefficients.into_iter().enumerate() {
+            assert_eq!(coeff, (i + 1) as i16);
         }
         assert_eq!(ch1.adpcm.gain, 11);
         assert_eq!(ch1.adpcm.context.predictor_and_scale, 12);

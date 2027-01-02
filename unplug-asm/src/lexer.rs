@@ -20,6 +20,7 @@ impl State {
 }
 
 /// Tokens which can appear in assembly source files.
+#[allow(clippy::duplicated_attributes)]
 #[derive(Logos, Debug, Clone, PartialEq, Eq, Hash)]
 #[logos(extras = State)]
 pub enum Token {
